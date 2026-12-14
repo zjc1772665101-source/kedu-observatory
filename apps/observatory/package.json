@@ -1,0 +1,8 @@
+{
+  "name":"luo-observatory",
+  "version":"1.0.0",
+  "private":true,
+  "type":"module",
+  "scripts":{"dev":"node tools/preview.mjs","build":"node tools/build.mjs","test":"node --test tests/*.test.mjs"},
+  "engines":{"node":">=24"}
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+qa/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.tgz
+*.tar
+.openai/hosting.json
+state.json
+*.sqlite*
+.DS_Store
+Thumbs.db

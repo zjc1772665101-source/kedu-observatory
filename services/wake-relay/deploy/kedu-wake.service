@@ -1,0 +1,35 @@
+[Unit]
+Description=Kedu Production Wake Relay (OpenAI MCP Events)
+After=network-online.target cloudflared.service nginx.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kedu-wake
+Group=kedu-wake
+WorkingDirectory=/opt/kedu-wake
+Environment=KEDU_WAKE_ENV_FILE=/etc/kedu-wake/wake.env
+ExecStart=/usr/bin/node /opt/kedu-wake/server.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+RuntimeDirectory=kedu-wake
+RuntimeDirectoryMode=0700
+StateDirectory=kedu-wake
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/kedu-wake /run/kedu-wake
+ReadOnlyPaths=/opt/kedu-wake /etc/kedu-wake
+# Optional: add host-specific sensitive directories to InaccessiblePaths= as needed
+MemoryMax=128M
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

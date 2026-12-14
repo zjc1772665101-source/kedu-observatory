@@ -1,0 +1,16 @@
+[Unit]
+Description=Kedu private task clock
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/workspace/kedu-patrol-v16
+ExecStart=/usr/bin/python3 -B patrol-clock.py
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

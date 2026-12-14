@@ -1,0 +1,8 @@
+const fs=require('node:fs'), path=require('node:path'), icons=require('lucide')
+const use=['Activity','ArrowDownToLine','AudioLines','BookOpen','Boxes','Check','CheckCheck','ChevronDown','ChevronRight','Circle','CircleAlert','CircleCheck','CircleDashed','CircleDot','Clipboard','Clock3','Cloud','CloudOff','CodeXml','Command','Copy','Database','Download','Eye','EyeOff','FileCheck2','FileClock','FileJson','FolderOpen','Gauge','GitBranch','GitGraph','Grip','HardDrive','Hash','Hourglass','Inbox','Info','Keyboard','Layers','LayoutDashboard','List','ListChecks','ListFilter','LockKeyhole','Moon','MoreHorizontal','MousePointerClick','OctagonAlert','PanelLeft','Pause','Pin','Play','Radio','RefreshCw','RotateCcw','Search','Server','Settings2','ShieldCheck','Sparkles','Square','Sun','Timer','TriangleAlert','Upload','UserRound','UsersRound','Waypoints','WifiOff','X','Zap','Workflow','ChartNoAxesCombined','PackageCheck','FileText','Cpu','CalendarClock','CirclePlay','Ellipsis','NotebookTabs','ListTree','BadgeCheck','History','Repeat2','CloudCheck','ClockAlert','Power','ScanLine','Glasses','ListTodo','Globe','FolderSearch','LoaderCircle','MessagesSquare']
+const selected={}
+for (const name of use){if(!Array.isArray(icons[name])){console.warn('missing',name);continue}selected[name]=icons[name].map(([tag,attrs])=>'<'+tag+' '+Object.entries(attrs).map(([k,v])=>k+'="'+v+'"').join(' ')+'/>').join('')}
+const root=path.resolve(require.resolve('lucide'),'../../..')
+fs.copyFileSync(path.join(root,'LICENSE'),'vendor/lucide-LICENSE')
+fs.writeFileSync('vendor/icons.json',JSON.stringify(selected,null,1))
+console.log('Lucide',JSON.parse(fs.readFileSync(root+'/package.json')).version,Object.keys(selected).length)
