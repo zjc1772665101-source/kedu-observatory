@@ -98,7 +98,8 @@ const Ambient=(()=>{
  }
 
  const cfg={...DEFAULTS}
- let customImg=null,customImgDataUrl='',customImgName='',bgDirty=true
+ let customImg=null,customImgName='',bgDirty=true
+ let restoring=null,wallEpoch=0,savedWallName='',sessionWall=false
  let photoData=null,photoW=0,photoH=0
  let w=0,h=0,dpr=1,raf=0,last=0,simTime=0,lastGlassPaint=0,sceneDue=false,scrollHoldUntil=0,mineralKey='',mineralAt=-9,sceneVer=0
  let frameCost=0
@@ -162,18 +163,31 @@ const Ambient=(()=>{
    }
    const savedImg=localStorage.getItem('ke-v1-bg-img')
    if(savedImg&&/^data:image\/(png|jpeg|webp|gif|avif);base64,/i.test(savedImg)){
-    customImgDataUrl=savedImg
-    const img=new Image()
-    img.onload=()=>{customImg=img;bgDirty=true;draw(performance.now());notifyGlass(true)}
+    savedWallName=customImgName
+    const img=restoring=new Image()
+    const finish=valid=>{
+     if(restoring!==img)return
+     restoring=null
+     if(valid)customImg=img
+     else{
+      savedWallName=customImgName=''
+      if(cfg.bgMode==='image')cfg.bgMode='mineral'
+     }
+     if(cfg.bgMode==='image'||!valid){bgDirty=true;draw(performance.now());notifyGlass(true)}
+     if(typeof Studio!=='undefined'&&Studio.isOpen())Studio.syncLiveReadout('studioPickImg')
+    }
+    img.onload=()=>finish(true)
+    img.onerror=()=>finish(false)
     img.src=savedImg
-   }else if(cfg.bgMode==='image'){
-    cfg.bgMode='mineral'
+   }else{
+    customImgName=''
+    if(cfg.bgMode==='image')cfg.bgMode='mineral'
    }
   }catch{}
  }
  function savePrefs(){
   try{
-   localStorage.setItem('ke-v1-studio',JSON.stringify({...cfg,customImgName}))
+   localStorage.setItem('ke-v1-studio',JSON.stringify({...cfg,customImgName:savedWallName,bgMode:sessionWall&&cfg.bgMode==='image'?'mineral':cfg.bgMode}))
    localStorage.setItem('ke-v1-backdrop',cfg.style)
   }catch{}
  }
@@ -384,8 +398,8 @@ const Ambient=(()=>{
     g2.addColorStop(1,'rgba(0,0,0,0)')
     bgCtx.fillStyle=g2;bgCtx.fillRect(0,0,w,h)
    }
-  }else if(cfg.bgMode==='image'&&customImg&&customImg.naturalWidth>0){
-   const iw=customImg.naturalWidth, ih=customImg.naturalHeight
+  }else if(cfg.bgMode==='image'&&customImg){
+   const iw=customImg.naturalWidth||customImg.width, ih=customImg.naturalHeight||customImg.height
    const k=cfg.bgFit==='contain'?Math.min(w/iw,h/ih):Math.max(w/iw,h/ih)
    const dw=iw*k, dh=ih*k, dx=(w-dw)/2, dy=(h-dh)/2
    bgCtx.save()
@@ -410,22 +424,33 @@ const Ambient=(()=>{
    bgCtx.fillRect(0,0,w,h)
   }
   bgCtx.restore()
+  resetPhoto()
+  bgDirty=false
+ }
 
+ // Only the wallpaper-dependent study needs a CPU readback. Give a
+ // failed read the same lifetime as a successful one, not one per frame.
+ let photoPlane=null
+ function resetPhoto(){
+  photoData=photoPlane=null;photoW=photoH=0
+ }
+ function preparePhoto(){
+  if(photoW||!sampleCtx)return
   photoW=Math.min(160,Math.max(64,Math.round(w/8)))
   photoH=Math.min(110,Math.max(48,Math.round(h/8)))
   sampleCanvas.width=photoW;sampleCanvas.height=photoH
-  if(sampleCtx){
+  try{
    sampleCtx.drawImage(bgCache,0,0,photoW,photoH)
-   try{photoData=sampleCtx.getImageData(0,0,photoW,photoH).data}catch{photoData=null}
-  }
-  bgDirty=false
+   photoData=sampleCtx.getImageData(0,0,photoW,photoH).data
+  }catch{photoData=null}
  }
 
  function resize(){
   if(!canvas||!ctx)return
-  w=Math.max(320,innerWidth);h=Math.max(480,innerHeight)
-  const coarse=typeof matchMedia==='function'&&matchMedia('(pointer: coarse)').matches
-  dpr=Math.min(coarse?1.2:1.5,window.devicePixelRatio||1)
+  const width=Math.max(320,innerWidth),height=Math.max(480,innerHeight)
+  const density=Math.min(coarsePtr.matches?1.2:1.5,window.devicePixelRatio||1)
+  if(w===width&&h===height&&dpr===density)return
+  w=width;h=height;dpr=density
   canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)
   bgDirty=true;mineralKey=''
   draw(performance.now())
@@ -436,7 +461,21 @@ const Ambient=(()=>{
  const nib=(d,size)=>Math.max(0,1-Math.abs(d)/size)
  const _f={v:0,warm:0}
  const field=(v,warm)=>{_f.v=v<0?0:v>1?1:v;_f.warm=warm<0?0:warm>1?1:warm;return _f}
- function study(kind,x,y,t){
+ // One set of world-space transforms per frame (or studio proof).
+ // Nothing is stored per task, pixel or orientation. A changed timestamp
+ // computes a fresh pose before the first sample, including a seek to 0.
+ let pose=null
+ function poseAt(t){
+  if(pose?.t===t)return pose
+  const bell=Math.sin(t*.22)*.14,ring=-.36+Math.sin(t*.18)*.06
+  return pose={
+   t,breath:Math.sin(t*.48)*.055,dx:Math.sin(t*.31)*.07,dy:Math.cos(t*.27)*.05,
+   cb:Math.cos(bell),sb:Math.sin(bell),cr:Math.cos(ring),sr:Math.sin(ring),
+   co:Math.cos(t*.15),so:Math.sin(t*.15),leaf:Math.sin(t*.42),wing:1+.085*Math.cos(t*.8),
+   sand:.43+.15*Math.cos(t*.6),lx:Math.cos(t*.22+.75),lz:Math.sin(t*.22+.75)*.38+.52
+  }
+ }
+ function study(kind,x,y,t,pivot){
   const ax=Math.abs(x),ay=Math.abs(y)
   if(kind==='wave'){
    // A continuous crest remains legible even with still motion and sparse dots.
@@ -459,7 +498,7 @@ const Ambient=(()=>{
    return field(Math.max(1.4*nib(core,.29),tail),Math.max(0,1-core))
   }
   if(kind==='orbit'){
-   const a=t*.15,cs=Math.cos(a),sn=Math.sin(a)
+   const cs=pivot.co,sn=pivot.so
    const u=cs*x+sn*y,v=-sn*x+cs*y
    let line=nib(Math.hypot(u,v*2.7)-.85,.102)
    line=Math.max(line,nib(Math.hypot(.5*u-.866*v,(.866*u+.5*v)*2.7)-.85,.102))
@@ -476,7 +515,7 @@ const Ambient=(()=>{
    return field(Math.max(sky,edge,shade)*Math.min(1,(1.06-ax)*5),sky+.16)
   }
   if(kind==='leaf'){
-   const u=x+Math.sin(t*.42)*.1*y,v=.59-y
+   const u=x+pivot.leaf*.1*y,v=.59-y
    const fan=Math.abs(Math.atan2(u,v)),r=Math.hypot(u,v)
    const edge=1.29-.34*nib(fan,.19)+.037*Math.cos(24*fan)
    const ribs=.25+.48*Math.pow(Math.cos(13*fan),4)
@@ -484,7 +523,7 @@ const Ambient=(()=>{
    return field(crown+(v<.45&&v>-.28?nib(u,.075):0),.22+r*.55)
   }
   if(kind==='wing'){
-   const u=ax*(1+.085*Math.cos(t*.8))
+   const u=ax*pivot.wing
    const top=Math.hypot((u-.49+y*.32)*2.35,(y+.29)*2.52)
    const low=Math.hypot((u-.34)*3.2,(y-.32)*2.76)
    const hollow=Math.hypot(u-.60,y+.32)
@@ -503,13 +542,13 @@ const Ambient=(()=>{
   }
   if(kind==='shell'){
    const a=Math.atan2(y,x)+Math.PI,r=Math.hypot(x,y)
-   const spiral=(r+.32*a/(Math.PI*2)+1.92+.04*Math.sin(t*.42))%.32
+   const spiral=(r+.32*a/(Math.PI*2)+1.92+.04*pivot.leaf)%.32
    const bands=nib(spiral-.16,.08)
    const chambers=Math.pow(Math.abs(Math.cos(a*9+r*3)),6)
    return field(r<.86?Math.max(.9*nib(r-.78,.085),.16+bands*.75+chambers*.29):0,1-r)
   }
   if(kind==='sand'){
-   const level=.43+.15*Math.cos(t*.6)
+   const level=pivot.sand
    const funnel=ay<.82?nib(ax-.69*ay,.086):0
    const bed=ay<.8&&ax<.69*ay
    const sand=bed&&((y<0&&ay<level)||(y>0&&y>.8-level*.57+ax*.24))?.73:0
@@ -538,11 +577,10 @@ const Ambient=(()=>{
 
  /* Volumetric 3D sculpture scalar field */
  function scalarSculpture(specKey,nx,ny,tSec){
-  const breath=Math.sin(tSec*.48)*.055
-  const x=nx+Math.sin(tSec*.31)*.07, y=ny+Math.cos(tSec*.27)*.05
+  const p=poseAt(tSec)
+  const breath=p.breath,x=nx+p.dx,y=ny+p.dy
   if(specKey==='running'){
-   const rot=Math.sin(tSec*.22)*.14
-   const cs=Math.cos(rot),sn=Math.sin(rot)
+   const cs=p.cb,sn=p.sb
    const rx=x*cs-y*sn, ry=x*sn+y*cs
    const bx=rx*1.04, by=(ry+.28)*1.28
    const rBell=Math.hypot(bx,by*(1.12+breath))
@@ -569,8 +607,7 @@ const Ambient=(()=>{
    return {v:Math.min(1,lum),warm}
   }
   if(specKey==='blocked'){
-   const rot=-.36+Math.sin(tSec*.18)*.06
-   const cs=Math.cos(rot),sn=Math.sin(rot)
+   const cs=p.cr,sn=p.sr
    const rx=x*cs-y*sn, ry=x*sn+y*cs
    const rCore=Math.hypot(rx,ry)
    const core=rCore<.40?Math.pow(Math.max(0,1-rCore/.40),.65)*.82:0
@@ -585,7 +622,7 @@ const Ambient=(()=>{
    let lum=0
    if(r<.74){
     const z=Math.sqrt(Math.max(0,.74*.74-r*r))
-    const lx=Math.cos(tSec*.22+.75), ly=-.36, lz=Math.sin(tSec*.22+.75)*.38+.52
+    const lx=p.lx, ly=-.36, lz=p.lz
     const diff=Math.max(0,(x*lx+y*ly+z*lz)/.74)
     const limb=Math.pow(1-z/.74,2.2)*.42
     lum=Math.min(1,Math.pow(diff,1.6)*.92+limb*diff)
@@ -601,7 +638,7 @@ const Ambient=(()=>{
    const echo=Math.exp(-d2*d2*14.5)*.62
    return {v:Math.min(1,curtain+echo),warm:echo/(curtain+echo+.001)}
   }
-  if(specKey!=='accepted'&&specKey!=='photo')return study(specKey,x,y,tSec)
+  if(specKey!=='accepted'&&specKey!=='photo')return study(specKey,x,y,tSec,p)
   const r=Math.hypot(x,y), a=Math.atan2(y,x)+tSec*.10
   const petals=.54+.24*Math.cos(a*6)+.07*Math.cos(a*12)+breath*.45
   const edge=Math.exp(-Math.pow((r-petals)/.08,2))*.88
@@ -610,14 +647,27 @@ const Ambient=(()=>{
   return {v:Math.min(1,Math.max(edge,inside)+core*.5),warm:Math.min(1,core*1.2+edge*.4)}
  }
 
- function samplePhotoLuma(cx,cy,tw,th,dark){
-  if(!photoData||!photoW||!photoH)return {v:0,R:128,G:128,B:128}
-  const px=Math.min(photoW-1,Math.max(0,Math.floor(cx/tw*photoW)))
-  const py=Math.min(photoH-1,Math.max(0,Math.floor(cy/th*photoH)))
-  const off=(py*photoW+px)*4
-  const R=photoData[off],G=photoData[off+1],B=photoData[off+2]
-  const luma=(.2126*R+.7152*G+.0722*B)/255
-  return {v:dark?luma:(1-luma),R,G,B}
+ // Cache at thumbnail resolution, never at the size of the original.
+ // Horizontal and vertical taps share a one-cell halo; high precision
+ // preserves exact threshold decisions for edges and Braille dots.
+ const pixelAt=(q,dim,count)=>Math.min(count-1,Math.max(0,Math.floor(q/dim*count)))
+ function photoGrid(tw,th,cols,rows,cell,dark){
+  if(!photoPlane||photoPlane.dark!==dark){
+   const value=new Float64Array(photoW*photoH)
+   for(let i=0,k=0;i<value.length;i++,k+=4){
+    const luma=(.2126*photoData[k]+.7152*photoData[k+1]+.0722*photoData[k+2])/255
+    value[i]=dark?luma:1-luma
+   }
+   photoPlane={value,dark}
+  }
+  const p=photoPlane
+  if(cell!==p.cell||tw!==p.tw||th!==p.th){
+   p.cell=cell;p.tw=tw;p.th=th
+   p.x=new Uint16Array(cols+2);p.y=new Uint16Array(rows+2)
+   for(let i=-1;i<=cols;i++)p.x[i+1]=pixelAt(i*cell+cell/2,tw,photoW)
+   for(let j=-1;j<=rows;j++)p.y[j+1]=pixelAt(j*cell+cell/2,th,photoH)*photoW
+  }
+  return p
  }
 
  function directionalChar(gx,gy,v,ramp){
@@ -671,17 +721,32 @@ const Ambient=(()=>{
  // their light breathes. The same field is used for the studio's miniature.
  const stars=Array.from({length:280},(_,i)=>[h2(i,7.1),h2(i,3.2),h2(i,9.7)])
  function paintStars(g,tw,th,t,small=false){
-  const count=small?52:Math.round(Math.min(stars.length,Math.max(72,tw*th/5100)))
+  const count=small?52:Math.round(Math.min(stars.length,Math.max(86,tw*th/4400)))
+  const light=small?1:cfg.bgTint
   g.save()
   g.fillStyle='#fffdf4'
   for(let i=0;i<count;i++){
    const [u,v,k]=stars[i],x=u*tw,y=v*th
-   const size=(.7+1.55*k*k*k)*(small?.95:1)
-   g.globalAlpha=Math.min(.95,(.23+k*.56)*(.92+.08*Math.sin(t*.64+i))*(small?1:cfg.bgTint))
+   const size=(.67+1.48*k*k*k)*(small?.95:1)
+   const pulse=.92+.08*Math.sin(t*(.48+.32*k)+i)
+   g.globalAlpha=Math.min(.95,(.26+k*.58)*pulse*light)
    g.fillRect(x-size*.5,y-size*.5,size,size)
    if(i%29===0){
-    g.globalAlpha*=.71
-    g.fillRect(x-.48,y-3,.96,6);g.fillRect(x-3,y-.48,6,.96)
+    // A folded, tapered core with a fainter companion. Keep each pair at
+    // the same sky coordinates across tasks. The scene stays true black.
+    g.fillStyle=small?'#fffdf4':i%58===0?'#ffe8b5':'#fff8eb'
+    g.globalAlpha=Math.min(.9,(.66+.26*k)*light*pulse)
+    g.fillRect(x-.86,y-.86,1.72,1.72)
+    g.globalAlpha*=.65
+    g.fillRect(x-.47,y-2.4,.94,4.8);g.fillRect(x-2.4,y-.47,4.8,.94)
+    if(!small){
+     const len=3+2.4*k
+     g.globalAlpha*=.52
+     g.fillRect(x-.36,y-len,.72,2*len);g.fillRect(x-len,y-.36,2*len,.72)
+     g.globalAlpha=Math.min(.62,.47*light*pulse)
+     g.fillRect(x+4+3*k,y-4,1.17,1.17)
+     g.fillStyle='#fffdf4'
+    }
    }
   }
   g.restore()
@@ -693,10 +758,24 @@ const Ambient=(()=>{
   g.save()
   paintMineral(g,tw,th,0,p,p.running,true)
   if(key==='starry')paintStars(g,tw,th,0,true)
-  else{
+  // A miniature using the same paper, screen ink and intaglio as the task face.
+  if(typeof Imprint!=='undefined'&&Imprint.plate&&typeof Path2D==='function'){
+   const idx=THEMES.findIndex(([k])=>k===key)
+   const dark=DARK_THEMES.includes(key)
+   const scale=th/222
+   g.save()
+   g.translate(.30*tw,.046*th)
+   g.scale(scale,scale)
+   const plate=Imprint.plate(idx)
+   g.lineWidth=1.45
+   for(const [i,line] of plate.entries()){
+    g.strokeStyle=inkRGBA(i===3?p.accent2:p.accent1,[.32,.66,.9,.94][i])
+    g.stroke(line)
+   }
+   g.restore()
    for(let i=0;i<3;i++){
-    g.fillStyle=inkRGBA([p.accent1,p.accent2,p.accent4][i],.82)
-    g.beginPath();g.arc(tw*(.33+.17*i),th*.51,th*.125,0,Math.PI*2);g.fill()
+    g.fillStyle=inkRGBA([p.accent1,p.accent2,p.accent4][i],dark?.95:.92)
+    g.beginPath();g.arc(tw*.12,th*(.31+.19*i),th*.055,0,Math.PI*2);g.fill()
    }
   }
   g.restore()
@@ -741,6 +820,20 @@ const Ambient=(()=>{
    targetCtx.fillStyle=g;targetCtx.fillRect(0,0,tw,th)
   }
  }
+ // A quiet default print yields completely to a chosen wallpaper or study.
+ const basePrint=()=>cfg.bgMode==='mineral'&&cfg.style==='auto'&&cfg.subject==='auto'&&cfg.asciiEnabled&&cfg.asciiColor==='auto'&&cfg.seed===0&&cfg.intensity===1&&cfg.asciiScale===1.25&&cfg.density==='medium'
+ function studyFrame(subject,tw,th,proof=false){
+  if(proof)return [tw*.5,th*.54,tw*.44]
+  // Frame the figure, not the canvas. Orbit and tidal studies occupy more
+  // than one radius sideways; leave room for their ends to turn in daylight.
+  const reach=subject==='wave'||subject==='review'?1.32:subject==='blocked'?1.24:subject==='requested'?1.17:1.02
+  const wide=tw>=901
+  const r=Math.min(tw*(wide?.216:.45/reach),th*.34,wide?318:245)
+  const x=Math.min(tw*.812,tw*.967-r*reach)
+  const y=Math.max(r*1.09,Math.min(th*(wide?.363:.39),wide?371:403))
+  return [x,y,r]
+ }
+ let crossPhase=new Float64Array(0),columnPhase=new Float64Array(0)
  function paintField(targetCtx,tw,th,tSec,proof=''){
   const {set,orbs,dark}=getPalette()
   if(!proof&&cfg.bgMode==='mineral'){
@@ -767,18 +860,17 @@ const Ambient=(()=>{
   const ink=!proof&&cfg.asciiColor!=='auto'?hexToRgb(cfg.asciiColor):null
   const responsive=!proof&&cfg.reactive&&cfg.speed>0&&!isReduced()
   const boost=proof?1.3:cfg.intensity
-  const scale=proof?1:cfg.asciiScale
-  const isWide=tw>=901
-  const inset=!proof&&!['running','requested','review','blocked','accepted','wave','photo'].includes(subject)
-  const artCx=proof?tw*.5:tw*(isWide?(inset?.735:.775):(inset?.56:.65))
-  const artCy=proof?th*.54:isWide?th*.415:th*.34
-  const artRad=proof?tw*.44:isWide?Math.min(tw*(inset?.256:.31),th*.44,400):Math.min(tw*(inset?.439:.49),th*.35,245)
+  const scale=proof?1:cfg.asciiScale,printing=!proof&&basePrint()
+  const [artCx,artCy,artRad]=studyFrame(subject,tw,th,proof)
   const baseCell=style==='detailed'?11:style==='particle'?11:style==='drift'?12:style==='dots'?12:style==='braille'?14:style==='etching'?14:12
   const cellMul=cfg.density==='fine'?.80:cfg.density==='sparse'?1.26:1.0
   const cell=proof?10:Math.max(8,Math.round(baseCell*cellMul*scale))
   const cols=Math.ceil(tw/cell), rows=Math.ceil(th/cell)
   const mx=pointer.x*tw, my=pointer.y*th
-  const usePhoto=subject==='photo'&&cfg.bgMode!=='mineral'&&photoData&&photoW>0&&photoH>0
+  const wantsPhoto=subject==='photo'&&cfg.bgMode!=='mineral'
+  if(wantsPhoto)preparePhoto()
+  const usePhoto=wantsPhoto&&photoData&&photoW>0&&photoH>0
+  const photo=usePhoto?photoGrid(tw,th,cols,rows,cell,dark):null
 
   if(style==='classic'||style==='detailed'||style==='rain'){
    const fs=Math.max(8,Math.round(cell*(style==='detailed'?.93:.9)))
@@ -793,6 +885,14 @@ const Ambient=(()=>{
   const invArtRad=1/artRad, eps=cell*invArtRad, invTw=1/tw, invTh=1/th, halfCell=cell*.5, twoPi=Math.PI*2
   const nearActive=responsive&&pointer.energy>0, hasRipples=responsive&&ripples.length>0
   const cutoff=Math.max(.31,.49-(boost-1)*.09), t040=tSec*.40, t032=tSec*.32, t024=tSec*.24, t020=tSec*.2
+  // The non-focal current has two exact symmetries: one column and
+  // one diagonal per phase, independent of the underlying sculpture.
+  if(!usePhoto&&!proof){
+   if(columnPhase.length<cols)columnPhase=new Float64Array(cols)
+   if(crossPhase.length<cols+rows)crossPhase=new Float64Array(cols+rows)
+   for(let i=0;i<cols;i++)columnPhase[i]=Math.sin((i*cell+halfCell)*.0072+t040)
+   for(let i=1-rows;i<cols;i++)crossPhase[i+rows]=Math.sin(i*cell*.0052+t024)
+  }
   let lastFill='', lastStroke=''
   const setFill=s=>{if(s!==lastFill){lastFill=s;targetCtx.fillStyle=s}}
   const setStroke=s=>{if(s!==lastStroke){lastStroke=s;targetCtx.strokeStyle=s}}
@@ -813,7 +913,9 @@ const Ambient=(()=>{
     let rip=0
     if(hasRipples){
      for(let i=0;i<ripples.length;i++){
-      const rp=ripples[i], d=Math.abs(Math.hypot(cx-rp.x,cy-rp.y)-rp.r)
+      const rp=ripples[i],dx=cx-rp.x,dy=cy-rp.y,outer=rp.r+56
+      if(dx>outer||dx< -outer||dy>outer||dy< -outer)continue
+      const d=Math.abs(Math.hypot(dx,dy)-rp.r)
       if(d<56)rip+=Math.cos(d/56*Math.PI*.5)*rp.a
      }
     }
@@ -821,18 +923,16 @@ const Ambient=(()=>{
     let v=0, gx=0, gy=0, col=set.inkBase, isFocal=false
 
     if(usePhoto){
-     const p0=samplePhotoLuma(cx,cy,tw,th,dark)
-     const pR=samplePhotoLuma(cx+cell,cy,tw,th,dark).v
-     const pL=samplePhotoLuma(cx-cell,cy,tw,th,dark).v
-     const pD=samplePhotoLuma(cx,cy+cell,tw,th,dark).v
-     const pU=samplePhotoLuma(cx,cy-cell,tw,th,dark).v
-     gx=(pR-pL)*1.6; gy=(pD-pU)*1.6
+     const {x,y,value}=photo,px=x[c+1],py=y[r+1],at=px+py
+     gx=(value[x[c+2]+py]-value[x[c]+py])*1.6
+     gy=(value[px+y[r+2]]-value[px+y[r]])*1.6
      const edgeMag=Math.hypot(gx,gy)
      const wave=Math.sin(cx*.009+tSec*.5+cy*.007)*.05
-     const val=Math.max(0,Math.min(1,edgeMag*1.35+Math.max(0,p0.v-.36)*.72+wave+near*.42+rip*.48))
+     const val=Math.max(0,Math.min(1,edgeMag*1.35+Math.max(0,value[at]-.36)*.72+wave+near*.42+rip*.48))
      if(val>.18){
       v=val
-      col=ink||(dark?[Math.min(255,p0.R+62),Math.min(255,p0.G+58),Math.min(255,p0.B+52)]:[Math.max(18,p0.R-56),Math.max(18,p0.G-52),Math.max(18,p0.B-48)])
+      const off=at*4,R=photoData[off],G=photoData[off+1],B=photoData[off+2]
+      col=ink||(dark?[Math.min(255,R+62),Math.min(255,G+58),Math.min(255,B+52)]:[Math.max(18,R-56),Math.max(18,G-52),Math.max(18,B-48)])
       isFocal=true
      }
     }else{
@@ -861,7 +961,7 @@ const Ambient=(()=>{
      if(proof)continue
      const cxTw=(cx*invTw-.46)*1.35
      const edgeWeight=subject==='wave'?.54:Math.max(0,Math.sqrt(cxTw*cxTw+cyTh*cyTh)-.22)
-     const flow=(Math.sin(cx*.0072+t040)+cosCy+Math.sin((cx-cy)*.0052+t024))*.33+.5
+     const flow=(columnPhase[c]+cosCy+crossPhase[c-r+rows])*.33+.5
      const amb=flow*(.18+edgeWeight*.44)+near*.48+rip*.64
      if(amb<cutoff)continue
      v=Math.min(.75,(amb-(cutoff-.02))*1.05)
@@ -870,7 +970,7 @@ const Ambient=(()=>{
     }
 
     if(v<.08)continue
-    const baseCap=proof?1:usePhoto?(dark?.57:.47):isFocal?(dark?.79:.72):(dark?.34:.29)
+    const baseCap=proof?1:usePhoto?(dark?.57:.47):isFocal?printing?(dark?.4:.46):(dark?.79:.72):(dark?.34:.29)
     const alpha=Math.min(usePhoto?.6:.9,(v*.36+Math.sqrt(v)*.64)*baseCap*boost+near*.18+rip*.22)
 
     if(style==='dither'){
@@ -1038,7 +1138,7 @@ const Ambient=(()=>{
       mask=brailleMask((px2,py2)=>scalarSculpture(subject,(px2-artCx)*invArtRad,(py2-artCy)*invArtRad,tSec).v,cx,cy,cell,thresh)
      }else if(usePhoto){
       const thresh=Math.max(.18,.42/Math.max(.6,boost))
-      mask=brailleMask((px2,py2)=>samplePhotoLuma(px2,py2,tw,th,dark).v,cx,cy,cell,thresh)
+      mask=brailleMask((px2,py2)=>photo.value[pixelAt(py2,th,photoH)*photoW+pixelAt(px2,tw,photoW)],cx,cy,cell,thresh)
      }else{
       mask=[1,2,4,8,16,10,18,34][Math.min(7,Math.floor(v*8))]
      }
@@ -1071,6 +1171,8 @@ const Ambient=(()=>{
   if(document.hidden){sceneDue=true;return}
   const root=document.documentElement
   if(root.dataset.wallpaper!==cfg.bgMode)root.dataset.wallpaper=cfg.bgMode
+  const imprint=basePrint()?'on':'off'
+  if(root.dataset.imprint!==imprint)root.dataset.imprint=imprint
   ctx.save();ctx.setTransform(dpr,0,0,dpr,0,0)
   const start=performance.now()
   paintField(ctx,w,h,simTime)
@@ -1081,19 +1183,43 @@ const Ambient=(()=>{
   frameCost=Math.min(100,Math.max(elapsed,frameCost*.72))
  }
 
+ // Wait for the next *paint* deadline rather than waking at the panel's
+ // refresh rate just to discover that an idle frame is not due. A pointer
+ // or a new task can bring the deadline forward. Keep one timer OR one rAF.
+ let pendingWake=0,wakeAt=0
+ function rest(){
+  if(raf)cancelAnimationFrame(raf)
+  if(pendingWake)clearTimeout(pendingWake)
+  pendingWake=raf=0
+ }
+ const engaged=()=>cfg.speed>0&&cfg.reactive&&(pointer.energy>.04||ripples.length>0)
+ const cadence=active=>Math.max(active?36:cfg.speed>=2?56:coarsePtr.matches?165:82,frameCost*8)
+ function enqueue(at=0){
+  if(raf||pendingWake&&at>=wakeAt)return
+  if(pendingWake){clearTimeout(pendingWake);pendingWake=0}
+  const delay=at?at-performance.now():0
+  if(delay>25&&typeof setTimeout==='function'){
+   wakeAt=at
+   pendingWake=setTimeout(()=>{
+    pendingWake=0
+    if(!document.hidden&&!isReduced()&&!modalOpen())raf=requestAnimationFrame(tick)
+   },delay-12)
+  }else raf=requestAnimationFrame(tick)
+ }
  function tick(ts){
   raf=0
   if(document.hidden||isReduced()||modalOpen())return
-  if(typeof Deck!=='undefined'&&Deck.busy()){last=ts;raf=requestAnimationFrame(tick);return}
-  if(!sceneDue&&(ts<scrollHoldUntil||typeof Glass!=='undefined'&&Glass.reassembling?.())){last=ts;raf=requestAnimationFrame(tick);return}
+  if(typeof Deck!=='undefined'&&Deck.busy()){last=ts;enqueue();return}
+  if(!sceneDue&&(ts<scrollHoldUntil||typeof Glass!=='undefined'&&Glass.reassembling?.())){
+   last=ts;enqueue(scrollHoldUntil>ts?scrollHoldUntil:0);return
+  }
   const elapsed=Math.max(0,ts-last)
-  const activeMotion=cfg.speed>0&&cfg.reactive&&(pointer.energy>.04||ripples.length>0)
+  const activeMotion=engaged()
   const shouldAnimate=cfg.asciiEnabled&&cfg.speed>0||cfg.bgMode==='mineral'&&cfg.speed>0||activeMotion
   if(!shouldAnimate&&!sceneDue)return
   // Spend at most roughly one eighth of the measured CPU budget on idle motion.
   // User edits and task transitions still get an immediate paint via sceneDue.
-  const baseIdle=coarsePtr.matches?165:82
-  const interval=Math.max(activeMotion?36:cfg.speed>=2?56:baseIdle,frameCost*8)
+  const interval=cadence(activeMotion)
   if(sceneDue||elapsed>=interval){
    const dt=Math.min(240,elapsed)
    const changedTask=sceneDue;sceneDue=false
@@ -1112,12 +1238,14 @@ const Ambient=(()=>{
     notifyGlass(false)
    }
   }
-  raf=requestAnimationFrame(tick)
+  if(shouldAnimate)enqueue(last+cadence(engaged()))
  }
 
  function wake(){
-  if(document.hidden||isReduced()||(!sceneDue&&!cfg.speed))return
-  if(!raf){last=performance.now();raf=requestAnimationFrame(tick)}
+  if(document.hidden||isReduced()||modalOpen()||(!sceneDue&&!cfg.speed)){rest();return}
+  if(raf)return
+  if(!pendingWake)last=performance.now()
+  enqueue(!sceneDue&&pendingWake?last+cadence(engaged()):0)
  }
  function setTone(next){if(tone!==next){tone=next;draw(performance.now());notifyGlass(false);wake()}}
  function setTask(id,nextTone,coalesce=false){
@@ -1153,62 +1281,84 @@ const Ambient=(()=>{
   savePrefs();draw(performance.now());notifyGlass(true);wake()
  }
  function setConfig(patch={}){
-  let needBg=false,needFullGlass=false
+  if(Object.hasOwn(patch,'bgMode'))wallEpoch++
+  let needBg=false,needFullGlass=false,physicsChanged=false,changed=false
   for(const [k,value] of Object.entries(patch)){
    if(!Object.hasOwn(cfg,k))continue
    if((k==='glassPhysics'&&!PHYSICS.includes(value))||(k==='subject'&&!SUBJECTS.some(([key])=>key===value)))continue
    const v=k==='asciiColor'?normalizeInk(value,cfg.asciiColor):k==='asciiScale'?normalizeScale(value,cfg.asciiScale):value
    if(cfg[k]===v)continue
    cfg[k]=v
+   changed=true
+   if(k==='glassPhysics')physicsChanged=true
    if(['bgMode','bgSolid','bgSolidGlow','bgPreset','bgColorA','bgColorB','bgAngle','bgFit','bgBlur','bgDim'].includes(k)){needBg=true;needFullGlass=true}
    if(['glassClarity','glassPhysics','asciiEnabled','style','subject','seed','intensity','density','bgTint'].includes(k))needFullGlass=true
   }
-  if(cfg.bgMode==='image'&&!customImg)cfg.bgMode='mineral'
+  if(!changed)return
+  if(cfg.bgMode==='image'&&!customImg&&!restoring)cfg.bgMode='mineral'
   if(!cfg.speed||!cfg.reactive){pointer.energy=0;ripples.length=0}
   if(needBg)bgDirty=true
   document.documentElement.dataset.backdrop=cfg.asciiEnabled?effective().style:'none'
   document.documentElement.dataset.glass=cfg.glassClarity
   document.documentElement.dataset.physics=cfg.glassPhysics
-  try{if(typeof Glass!=='undefined'&&Glass.applyPhysics)Glass.applyPhysics(cfg.glassPhysics)}catch{}
+  if(physicsChanged){
+   try{if(typeof Glass!=='undefined'&&Glass.applyPhysics)Glass.applyPhysics(cfg.glassPhysics)}catch{}
+  }
   savePrefs();draw(performance.now());notifyGlass(needFullGlass);wake()
  }
  async function setImageFile(file){
   if(!file)return {ok:false,reason:'未选择图片'}
-  if(!/^image\//i.test(file.type||''))return {ok:false,reason:'请选择图片文件（PNG / JPG / WebP / GIF）'}
-  if(file.size>18*1024*1024)return {ok:false,reason:'图片超过 18 MB，请选用更轻量的壁纸'}
+  const token=++wallEpoch
+  if(!/^image\//i.test(file.type||''))return {ok:false,reason:'请选择图片文件'}
+  if(file.size>18*1024*1024)return {ok:false,reason:'请选择 18 MB 以内的图片'}
   return new Promise(resolve=>{
+   const superseded=()=>{
+    if(token===wallEpoch)return false
+    resolve({ok:false,cancelled:true});return true
+   }
+   const fail=reason=>{if(!superseded())resolve({ok:false,reason})}
    const reader=new FileReader()
-   reader.onerror=()=>resolve({ok:false,reason:'读取本地图片失败'})
+   reader.onerror=reader.onabort=()=>fail('未能读取本机图片')
    reader.onload=()=>{
+    if(superseded())return
     const img=new Image()
-    img.onerror=()=>resolve({ok:false,reason:'图片解码失败，请换一张常见格式图片'})
+    img.onerror=()=>fail('图片无法解码，请换一张')
     img.onload=()=>{
-     const maxSide=1920
-     const scale=Math.min(1,maxSide/Math.max(img.naturalWidth,img.naturalHeight))
-     const ow=Math.max(1,Math.round(img.naturalWidth*scale)), oh=Math.max(1,Math.round(img.naturalHeight*scale))
-     const tmp=document.createElement('canvas');tmp.width=ow;tmp.height=oh
-     const tctx=tmp.getContext('2d');tctx.drawImage(img,0,0,ow,oh)
-     let dataUrl=''
-     try{dataUrl=tmp.toDataURL('image/webp',.86)}catch{}
-     if(!dataUrl||!dataUrl.startsWith('data:image/'))dataUrl=tmp.toDataURL('image/jpeg',.86)
+     if(superseded())return
+     const width=img.naturalWidth,height=img.naturalHeight
+     if(!width||!height)return fail('没有可绘制的图像')
+     // Render the same bounded bitmap that we store. Do not pin a full
+     // camera-image decode, its FileReader or the base64 string for the session.
+     const k=Math.min(1,1920/Math.max(width,height))
+     const bitmap=document.createElement('canvas')
+     bitmap.width=Math.max(1,Math.round(width*k));bitmap.height=Math.max(1,Math.round(height*k))
+     try{bitmap.getContext('2d').drawImage(img,0,0,bitmap.width,bitmap.height)}
+     catch{return fail('图片绘制失败，请换一张')}
      let persisted=false
-     try{localStorage.setItem('ke-v1-bg-img',dataUrl);persisted=true}catch{
-      try{const small=tmp.toDataURL('image/jpeg',.72);localStorage.setItem('ke-v1-bg-img',small);dataUrl=small;persisted=true}catch{}
+     for(const [mime,quality] of [['image/webp',.86],['image/jpeg',.72]]){
+      try{
+       const data=bitmap.toDataURL(mime,quality)
+       if(!data.startsWith('data:image/'))continue
+       localStorage.setItem('ke-v1-bg-img',data);persisted=true;break
+      }catch{}
      }
-     customImg=img;customImgDataUrl=dataUrl;customImgName=(file.name||'自定义壁纸').slice(0,60)
+     restoring=null;customImg=bitmap;customImgName=(file.name||'自定义壁纸').slice(0,60)
+     sessionWall=!persisted
+     if(persisted)savedWallName=customImgName
      cfg.bgMode='image';if(cfg.bgDim<24)cfg.bgDim=26
      bgDirty=true;savePrefs()
      draw(performance.now());notifyGlass(true);wake()
-     resolve({ok:true,persisted,name:customImgName,width:img.naturalWidth,height:img.naturalHeight})
+     resolve({ok:true,persisted,name:customImgName,width,height})
     }
     img.src=String(reader.result||'')
    }
-   reader.readAsDataURL(file)
+   try{reader.readAsDataURL(file)}catch{reader.onerror()}
   })
  }
  function clearImage(){
-  customImg=null;customImgDataUrl='';customImgName=''
-  photoData=null;photoW=photoH=0
+  wallEpoch++;restoring=customImg=null;customImgName=savedWallName='';sessionWall=false
+  resetPhoto()
+  sampleCanvas.width=bgCache.width=1
   try{localStorage.removeItem('ke-v1-bg-img')}catch{}
   if(cfg.bgMode==='image')cfg.bgMode='mineral'
   bgDirty=true;savePrefs();draw(performance.now());notifyGlass(true);wake()
@@ -1220,7 +1370,7 @@ const Ambient=(()=>{
   document.documentElement.dataset.physics=cfg.glassPhysics
   clearImage()
  }
- function getConfig(){return {...cfg,hasCustomImage:!!customImg,customImgName}}
+ function getConfig(){return {...cfg,hasCustomImage:!!customImg,customImgName,sessionWall}}
  function getStyle(){return cfg.style}
  function ping(x=innerWidth*.5,y=innerHeight*.35){
   if(!cfg.speed||!cfg.reactive||isReduced()||document.hidden)return
@@ -1266,7 +1416,7 @@ const Ambient=(()=>{
  },{passive:true})
  window.addEventListener('resize',resize,{passive:true})
  document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){if(raf)cancelAnimationFrame(raf);raf=0;return}
+  if(document.hidden){rest();return}
   if(sceneDue){sceneDue=false;draw(performance.now());notifyGlass(false)}
   wake()
  })

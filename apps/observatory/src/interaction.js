@@ -1,4 +1,4 @@
-const blankLogs=()=>({q:'',source:'',actor:'',kind:'',step:'',try:'',limit:30})
+const blankLogs=()=>({q:'',source:'',actor:'',kind:'',step:'',try:'',limit:30,panel:false})
 // A fresh opening shows ongoing work. Route hints never alter saved preferences.
 const routeParams=new URLSearchParams(location.hash.slice(1)),queryParams=new URLSearchParams(location.search)
 const routeHint=k=>routeParams.get(k)??queryParams.get(k)
@@ -11,10 +11,19 @@ const state={
 const popup=$('#popup')
 let lastFocus=null,originAction='',notifyTimer,requestIndex=0,aborter=null,timer=null,importId=0,composing=false,pendingGlass=0
 const safePrefs={get:k=>{try{return localStorage.getItem('ke-v1-'+k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem('ke-v1-'+k,v)}catch{}}}
-function toast(text,primary=false){
- if(popup.open&&$('#dialogStatus')){const x=$('#dialogStatus');x.hidden=false;x.textContent=text;return}
- const panel=$('#notify');panel.textContent=text;panel.classList.add('on')
- clearTimeout(notifyTimer);notifyTimer=setTimeout(()=>panel.classList.remove('on'),primary?4100:2500)
+function toast(text,primary=false,source=''){
+ const sheet=popup.open&&$('#dialogStatus')
+ const panel=sheet||$('#notify')
+ panel._noticeFrom=source
+ if(sheet){panel.hidden=false;panel.textContent=text;return}
+ panel.textContent=text;panel.classList.add('on')
+ clearTimeout(notifyTimer)
+ notifyTimer=setTimeout(()=>{
+  panel.classList.remove('on')
+  // Opacity alone does not retire a live-region announcement. One timer
+  // owns both stages, so a newer message cancels the old fade cleanup.
+  notifyTimer=setTimeout(()=>{panel.textContent='';panel._noticeFrom=''},200)
+ },primary?4100:2500)
 }
 let pendingGlassFull=false
 function paintGlass(full=false){
@@ -32,31 +41,48 @@ const paletteTable={
  paper:['霁纸柔彩','Sun','#f4efe6'],cedar:['青釉润玉','Layers','#e8eee8'],peach:['杏仁陶粉','Sun','#fae8df'],
  night:['夜墨松石','Moon','#121615'],ember:['乌木琥珀','Moon','#1a1411'],starry:['星空','Sparkles','#030303']
 }
-function theme(next){
+function theme(next,reset=false){
  if(!Object.hasOwn(paletteTable,next))next='paper'
- if(state.theme!==next){Motion.stop();Glass.discardMaterials()}
+ if(!reset&&state.theme===next&&document.documentElement.dataset.theme===next)return false
+ Motion.stop();Glass.retint?.()
  state.theme=next;document.documentElement.dataset.theme=next;safePrefs.set('theme',next)
  $('meta[name="theme-color"]').content=paletteTable[next][2]
- if(typeof Ambient!=='undefined')Ambient.draw()
+ if(typeof Ambient!=='undefined'){
+  if(reset)Ambient.resetStudio()
+  else Ambient.draw()
+ }
  if(task()&&(state.view==='overview'||state.view==='history'))paintTrace(task())
- paintGlass(true)
+ paintGlass()
+ return true
 }
 function motion(off){if(off){Motion.stop();stopReplay()}state.lowMotion=off;safePrefs.set('motion',off?'1':'0');Glass.set(off)}
-function dialog(title,html,kind,drawer=false){
+function dialog(title,html,kind,drawer=false,tools=''){
  Deck.cancel();stopReplay();clearSlip()
  if(state.modal==='map')observationWindow.tape=null
  if(!popup.open){lastFocus=document.activeElement;originAction=lastFocus?.dataset?.action||''}
- delete popup.dataset.receipt;state.modal=kind;popup.className=drawer?'drawer':''
+ if(state.modal==='settings'&&(kind==='data'||kind==='about')){
+  state.returnSettings={from:kind,top:popup.scrollTop,texture:popup.querySelector('.quick-texture')?.open,guide:popup.querySelector('.shortcut-guide')?.open}
+ }else if(kind!=='data'||state.modal!=='data')delete state.returnSettings
+ const back=state.returnSettings?ib('settingsBack','返回设置','ChevronRight','prefs-back'):''
+ const inward=state.modal==='settings'&&back,outward=kind==='settings'&&(state.modal==='data'||state.modal==='about')
+ delete popup.dataset.receipt;state.modal=kind;popup.className=drawer?'drawer':kind==='settings'?'preferences':kind==='jump'?'palette':''
  if(drawer)$('#rail').innerHTML=''
- popup.innerHTML='<div class="dialog-head"><h2 id="dialogTitle">'+esc(title)+'</h2>'+ib('close','关闭','X')+'</div><div class="dialog-inner">'+html+'<p role="status" id="dialogStatus" hidden></p></div>'
+ popup.innerHTML='<div class="dialog-head">'+back+'<h2 id="dialogTitle">'+esc(title)+'</h2>'+tools+ib('close','关闭','X')+'</div><div class="dialog-inner">'+html+'<p role="status" id="dialogStatus" hidden></p></div>'
  if(!popup.open){popup.showModal();if(!drawer)Motion.reveal?.(popup,lastFocus);Motion.animate($('.dialog-inner'),[{opacity:.72,transform:'translateY(6px)'},{opacity:1,transform:'none'}],200)}paintGlass()
  document.body.classList.add('modal');popup.scrollTop=0
- popup.querySelector('[data-action=close]')?.focus({preventScroll:true})
+ if(inward||outward)Motion.animate($('.dialog-inner'),[{opacity:.7,translate:(inward?12:-12)+'px 0'},{opacity:1,translate:'0 0'}],190)
+ popup.querySelector(kind==='jump'?'#jumpSearch':'[data-action=close]')?.focus({preventScroll:true})
 }
 function dismiss(focus=true){
  if(!popup.open)return
  if(state.modal==='map')observationWindow.tape=null
- clearSlip();popup.close();delete popup.dataset.receipt;popup.innerHTML='';state.modal='';document.body.classList.remove('modal')
+ clearSlip();popup.close();delete popup.dataset.receipt;delete state.returnSettings;state.modal='';document.body.classList.remove('modal')
+ if(typeof Triage!=='undefined')Triage.returned?.(focus)
+ popup.innerHTML=''
+ if(popup.dataset.refreshShelf){
+  delete popup.dataset.refreshShelf
+  if(task())selection()
+ }
  if(focus){
   const restore=lastFocus?.isConnected?lastFocus:$$('[data-action]').find(n=>n.dataset.action===originAction)
   restore?.focus({preventScroll:true})
@@ -64,27 +90,98 @@ function dismiss(focus=true){
  lastFocus=null;paintGlass()
  if(typeof Ambient!=='undefined')Ambient.wake?.()
 }
+function settingsBack(){
+ const route=state.returnSettings
+ if(!route)return
+ settingsDialog()
+ const sheet=popup.querySelector('.quick-texture'),guide=popup.querySelector('.shortcut-guide')
+ sheet.open=route.texture;guide.open=route.guide
+ syncPreferences()
+ popup.scrollTop=route.top
+ const control=popup.querySelector('[data-action="'+route.from+'"]')
+ control?.focus({preventScroll:true})
+ if(control){
+  const p=popup.getBoundingClientRect(),c=control.getBoundingClientRect()
+  if(c.top<p.top+60||c.bottom>p.bottom)control.scrollIntoView?.({block:'nearest'})
+ }
+}
 function dataDialog(){
- const d=state.data,feed=state.mode==='live'
- const copy=state.mode==='sample'?'当前处于隔离示例模式，交互协作由本机沙盒模拟，不连接线上任务。':state.mode==='file'?'静态快照，仅在本机浏览器内存读取。':'私有只读快照 + 可选所有者安全协作队列。每 5 秒检查一次更新。'
- const mode=modeText(),status=feed?$('.signal strong')?.textContent||'等待连接':state.mode==='file'?'已导入':'本机示例'
- const header='<div class="source-plaque" data-lens="tile"><span>'+icon(feed?'Radio':state.mode==='file'?'FileJson':'Glasses',17)+esc(mode)+'</span><b>'+esc(status)+'</b><p>'+copy+'</p></div>'
- const clocks=d?'<section class="clock-list"><h3>记录与读取分开计时</h3>'+
-  keyValue('所选任务确认',task()?confirmation(task()):'未选择')+keyValue('记录更新',task()?when(task().updatedAt,true):'未选择')+
-  keyValue('数据窗口采集',when(d.observedAt,true))+keyValue(feed?'页面上次读取':'本机加载',state.checkedAt?when(state.checkedAt,true):'未读取')+
-  '<div class="subtle">均为北京时间。页面读取成功不等于任务产生了实质新进展。</div></section>':''
+ const d=state.data,t=task(),feed=state.mode==='live',daily=t&&sourceCard(t)&&recordSignals(t)
+ const {health,hint,tone}=sourceView()
+ const pauseButton=feed?button('pause',pauseLabel(),'','source-stop','','aria-label="'+pauseAction()+'" title="'+pauseAction()+'"'):''
+ const status='<div class="source-live" role="status"><strong id="sourceHealth">'+esc(health)+'</strong><span id="sourceHint">'+esc(hint)+'</span></div>'
+ const header='<div class="source-plaque" data-lens="tile" data-tone="'+tone+'"><span aria-hidden="true">'+icon(feed?'Radio':state.mode==='file'?'FileJson':'Glasses',20)+'</span>'+status+pauseButton+'</div>'
+ const stamp=(id,value,none='暂无')=>'<span id="'+id+'"'+(value?' title="'+full(value)+' 北京时间"':'')+'>'+(value?short(value):none)+'</span>'
+ const title=t?esc(t.title):'更新时间'
+ const clocks=d?'<section class="clock-list"><h3><span title="'+title+'">'+title+'</span><small>北京时间</small></h3>'+
+  (daily?keyValue('上次确认进展',stamp('taskProgress',daily.progress))+keyValue('上次检查',stamp('taskCheck',daily.check)):
+   t?keyValue('所选任务确认',confirmation(t)):'')+
+  (t?keyValue('记录更新',when(t.updatedAt,true)):'')+
+  keyValue('数据采集',when(d.observedAt,true))+keyValue(feed?'页面上次读取':'本机加载',stamp('readStamp',state.checkedAt,'未读取'))+'</section>':''
  const meter=d?Math.max(d.tasks.length/100,d.events.length/2500,state.bytes/maxBytes):0
+ const pct=Math.ceil(100*meter)
  const ident=d?'<section class="file-ticket" data-lens="tile"><div><b>版本 '+d.revision+'</b><span>'+d.tasks.length+' 任务 · '+d.events.length+' 记录</span></div>'+
-  '<div class="capacity" role="meter" aria-label="最高窗口用量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.ceil(100*meter)+'"><i class="'+(meter>=.8?'near':'')+'" style="width:'+Math.max(.5,meter*100)+'%"></i></div>'+
-  '<div class="subtle">窗口最高用量 '+Math.ceil(100*meter)+'% · '+numFmt(state.bytes)+' 字节</div>'+
-  '<details><summary>文件 SHA-256 校验码</summary><span class="subtle">规范化导出内容摘要，可用于核对两个版本是否逐字节一致。</span><code id="fileProof">正在计算…</code></details></section>':''
- const switches=(feed?button('pause',state.pause?'恢复自动刷新':'暂停自动刷新',state.pause?'Play':'Pause','secondary'):'')+(state.mode!=='sample'?button('sample','打开示例','Glasses','secondary'):'')+(VARIANT!=='offline'&&!feed?button('live',VARIANT==='qa'?'返回测试连接':'返回私有数据','LockKeyhole','primary'):'')
- const help='<details class="source-notes"><summary>任务与协作是怎样接入的？</summary><ol><li>协调方只提交脱敏短名、阶段、角色与实证时间；未接入任务不显示。</li><li>每条进展携带可核对时间戳；Activity 标记「完成」会先落入「待验收」等待独立核证。</li><li>问询先保存到私有队列。只读协调方接入后可根据任务记录回复，不代表执行者已读。备忘不会下发。</li></ol></details>'
- dialog('数据来源',header+clocks+ident+'<div id="incomingNote">'+(state.pending?'有更新待合并，以下导出仍为当前查看版本。':'')+'</div>'+
- '<div class="dialog-actions">'+(d?button('export',testing()?'导出示例':'导出当前版本','Download','primary'):'')+button('file','导入本地快照','FileJson',d?'secondary':'primary')+switches+'</div>'+
- '<p class="subtle">刻度 v1 JSON，上限 1,200,000 字节。'+(VARIANT==='offline'?'离线版完全不联网。':'')+'</p>'+help,'data')
+  '<div class="capacity" role="meter" aria-label="最高窗口用量" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+pct+'"><i class="'+(meter>=.8?'near':'')+'" style="width:'+Math.max(.5,meter*100)+'%"></i></div>'+
+  '<details id="sourceStamp"><summary><span>容量 '+pct+'% · '+numFmt(state.bytes)+' 字节</span><b>SHA-256'+icon('ChevronDown',15)+'</b></summary><p>按任务数、记录数和文件大小中最高的占比计算。以下为当前导出文件的校验码。</p><code id="fileProof">正在计算…</code></details></section>':''
+ const switches=(state.mode!=='sample'?button('sample','打开示例','Glasses','secondary'):'')+(VARIANT!=='offline'&&!feed?button('live',VARIANT==='qa'?'返回测试连接':'返回私有数据','LockKeyhole','primary'):'')
+ const help='<details class="source-notes"><summary>格式与接入说明'+icon('ChevronDown',16)+'</summary><ol><li>支持刻度 v1 JSON，限 1,200,000 字节。本地导入只在本页读取。</li><li>页面刷新不是任务核查。只显示已接入的记录，核查间隔可在任务的「协作」中调整。</li><li>Activity 报告完成后仍待独立验收。问询保存到私有队列不代表执行者已读，备忘不会下发。</li></ol></details>'
+ dialog('数据来源',header+clocks+ident+'<div id="incomingNote" role="status">'+esc(nextEdition())+'</div>'+
+  '<div class="dialog-actions">'+(d?button('export',testing()?'导出示例':'导出当前版本','Download','primary'):'')+button('file','导入本地快照','FileJson',d?'secondary':'primary')+switches+'</div>'+help,'data')
  popup.classList.add('source-card')
- if(d)fingerprint(d)
+}
+function nextEdition(){
+ return state.pending?'已收到版本 '+state.pending.revision+'，当前查看和导出的是版本 '+state.data.revision+'。':''
+}
+function sourceView(){
+ if(state.mode!=='live')return {health:modeText(),tone:'neutral',hint:state.mode==='file'?'仅本页可见，不自动更新':'本地演示，不连接真实任务'}
+ const link=state.link,known=state.data?.tasks.length
+ const failed=!['ok','loading'].includes(link)&&(link!=='none'||known)
+ let hint=modeText()+' · 每 5 秒刷新页面'
+ if(failed)hint=(known?'上次记录 · ':'')+(state.pause?'刷新暂停':['auth','denied'].includes(link)?'请核对访问权限':'自动重试')
+ else if(state.pause)hint='不影响后台任务'
+ else if(link==='none')hint='尚无任务记录'
+ return {health:connectionHealth(),hint,tone:failed?'danger':state.pause?'pause':link==='ok'?'active':'neutral'}
+}
+function pauseAction(){return state.pause?'恢复自动刷新':'暂停自动刷新'}
+function pauseLabel(){return icon(state.pause?'Play':'Pause',15)+'<b>'+(state.pause?'恢复':'暂停')+'</b>'}
+function syncDataDialog(){
+ if(state.modal!=='data'||!popup.open)return
+ const get=q=>popup.querySelector(q)
+ // If the first successful read arrived while the empty page was open,
+ // install the clocks and export once. Follow-up reads never replace them.
+ const pane=get('.source-plaque')
+ if(!pane)return
+ if(state.data&&!get('#readStamp')){
+  const focused=document.activeElement?.dataset?.action,help=get('.source-notes')?.open,pos=popup.scrollTop
+  dataDialog()
+  if(help)get('.source-notes').open=true
+  popup.scrollTop=pos
+  if(focused)Array.from(popup.querySelectorAll('button')).find(b=>b.dataset.action===focused)?.focus({preventScroll:true})
+  return
+ }
+ const patch=(key,value)=>{
+  const el=get(key);if(el&&el.textContent!==value)el.textContent=value
+ }
+ const {health,hint,tone}=sourceView()
+ if(pane.dataset.tone!==tone)pane.dataset.tone=tone
+ patch('#sourceHealth',health);patch('#sourceHint',hint);patch('#incomingNote',nextEdition())
+ const play=get('[data-action=pause]')
+ if(play&&play.getAttribute('aria-label')!==pauseAction()){
+  play.setAttribute('aria-label',pauseAction());play.title=pauseAction();play.innerHTML=pauseLabel()
+ }
+ const stamp=(q,value,none='暂无')=>{
+  const el=get(q)
+  if(!el||el.dataset.stamp===(value||'-'))return
+  el.dataset.stamp=value||'-'
+  el.textContent=value?short(value):none
+  el.title=value?full(value)+' 北京时间':''
+ }
+ stamp('#readStamp',state.checkedAt,'未读取')
+ const t=task()
+ if(t&&sourceCard(t)){
+  const {check,progress}=recordSignals(t)
+  stamp('#taskCheck',check);stamp('#taskProgress',progress)
+ }
 }
 async function fingerprint(d){
  const el=$('#fileProof')
@@ -96,25 +193,60 @@ async function fingerprint(d){
  }catch{if(el.isConnected)el.textContent='当前环境不支持校验码，未生成。'}
 }
 function settingsDialog(){
+ const mark='<i class="proof-tick" aria-hidden="true">'+icon('Check',13)+'</i>'
+ const materials=Object.entries(paletteTable).map(([k,[name]])=>
+  button('material','<span class="choice-proof" aria-hidden="true"><canvas class="preference-print" data-material-proof="'+k+'" width="260" height="120"></canvas>'+mark+'</span><b>'+esc(name)+'</b>','','material '+k,k,'data-lens="tile" data-glass-item aria-pressed="'+(state.theme===k)+'"')).join('')
+ const styles=Ambient.STYLES.map(([k,name])=>{
+  const print=k==='auto'?icon('Sparkles',17):'<span class="choice-proof" aria-hidden="true"><canvas data-quick-proof="'+k+'" width="186" height="72"></canvas>'+mark+'</span>'
+  return button('backdrop',print+'<span>'+esc(styleLabel(k))+'</span>'+(k==='auto'?mark:''),'','backdrop-btn',k,'aria-label="'+esc(name)+'" title="'+esc(name)+'"')
+ }).join('')
+ const row=(symbol,key,detail='')=>icon(symbol,17)+'<span>'+key+'</span>'+detail
+ const action=button('openStudioFromSettings','外观工坊','Sparkles','pref-studio','','data-lens="btn"')
+ const iconDown=icon('ChevronDown',16),go=icon('ChevronRight',16)
+ dialog('设置','<div class="materials" role="group" aria-label="主题" title="外观只保存在本机">'+materials+'</div>'+
+  '<div class="pref-folio"><details class="quick-texture"><summary class="pref-row" aria-label="字符纹理" aria-describedby="selectedTexture">'+row('Hash','字符纹理','<small id="selectedTexture"></small>')+iconDown+'</summary><div class="backdrop-grid">'+styles+'</div></details>'+
+  button('motion',row('Glasses','减少动效','<small id="systemMotion" hidden>跟随系统</small>')+'<span class="switch-bead" aria-hidden="true"></span>','','pref-row motion-toggle','','role="switch" aria-label="减少动态效果"')+
+  '<details class="shortcut-guide"><summary class="pref-row" aria-label="键盘操作">'+row('Keyboard','键盘操作')+iconDown+'</summary><div class="shortcut-list">'+
+  keyValue('上一项、下一项','<kbd>←</kbd> <kbd>→</kbd>')+keyValue('快速查找','<kbd>Ctrl / ⌘</kbd> <kbd>K</kbd>')+keyValue('搜索任务','<kbd>/</kbd>')+keyValue('列表导航','<kbd>↑</kbd> <kbd>↓</kbd>')+keyValue('进展 / 交付 / 协作','<kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>')+keyValue('回看滑杆逐条浏览','<kbd>←</kbd> <kbd>→</kbd> <kbd>Enter</kbd>')+keyValue('外观工坊','<kbd>G</kbd>')+keyValue('收起浮层','<kbd>Esc</kbd>')+keyValue('打开设置','<kbd>?</kbd>')+
+  '</div></details></div><div class="pref-folio">'+
+  button('data',row('Database','数据来源','<small>'+esc(modeText())+'</small>')+go,'','pref-row','','aria-label="数据来源"')+
+  button('about',row('Info','关于刻度','<small>开源许可</small>')+go,'','pref-row','','aria-label="关于刻度与开源许可"')+'</div>','settings',false,action)
+ for(const tile of popup.querySelectorAll('[data-material-proof]'))Ambient.paintThemeProof(tile,tile.dataset.materialProof)
+ syncPreferences()
+}
+function syncPreferences(){
+ if(!popup.open||state.modal!=='settings')return
  const sys=matchMedia('(prefers-reduced-motion: reduce)').matches
- const materials=Object.entries(paletteTable).map(([k,[name,i]])=>
-  button('material','<span class="mini-art" aria-hidden="true"></span><b>'+icon(i,14)+name+(state.theme===k?icon('Check',14):'')+'</b>','','material '+k,k,'aria-pressed="'+(state.theme===k)+'"')).join('')
- const curStyle=typeof Ambient!=='undefined'?Ambient.getStyle():'auto'
- const styles=(typeof Ambient!=='undefined'?Ambient.STYLES:[]).map(([k,label])=>
-  button('backdrop',label,'','backdrop-btn',k,'aria-pressed="'+(curStyle===k)+'"')).join('')
- dialog('光境、自定义壁纸与快捷键','<div class="dialog-actions" style="margin-top:0;margin-bottom:14px">'+button('openStudioFromSettings','打开实时工坊（自定义壁纸 · 随机 ASCII · 玻璃物理融合）','Sparkles','primary')+'</div>'+
- '<h3>柔和多彩光境（低饱和 · 零蓝紫）</h3><div class="materials">'+materials+'</div>'+
- '<h3>自然融入动态 ASCII 画境（默认每任务随机）</h3><div class="backdrop-grid">'+styles+'</div>'+
- '<div class="setting"><span>减少动态与光学折射</span>'+button('motion','<span class="switch-bead" aria-hidden="true"></span><b>'+(sys?'跟随系统':state.lowMotion?'已开启':'已关闭')+'</b>','','motion-toggle','','role="switch" aria-checked="'+(state.lowMotion||sys)+'" aria-label="减少动态效果"'+(sys?' disabled':''))+'</div>'+
- '<p class="subtle">壁纸与光境偏好仅保存在本机浏览器，零外链上传。关闭折射与动效后仍完整保留全部切换、阅读锚点与交互能力。</p>'+
- '<h3>键盘操作</h3>'+keyValue('上一项、下一项','<kbd>←</kbd> <kbd>→</kbd>')+keyValue('快速切换','<kbd>Ctrl / ⌘</kbd> <kbd>K</kbd>')+keyValue('搜索任务','<kbd>/</kbd>')+keyValue('列表导航','<kbd>↑</kbd> <kbd>↓</kbd>')+keyValue('进展与记录 / 交付 / 协作','<kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd>')+keyValue('回看滑杆逐条浏览','<kbd>←</kbd> <kbd>→</kbd> <kbd>Enter</kbd>')+keyValue('打开实时光境工坊','<kbd>G</kbd>')+keyValue('收起浮层','<kbd>Esc</kbd>')+keyValue('打开设置','<kbd>?</kbd>')+
- '<div class="dialog-actions">'+button('data','数据来源','Database','secondary')+button('about','说明与开源许可','Info','secondary')+'</div>','settings')
+ const cfg=Ambient.getConfig(),style=cfg.asciiEnabled?cfg.style:''
+ const refresh=(sel,value)=>{
+  for(const button of popup.querySelectorAll(sel)){
+   const token=String(button.dataset.value===value)
+   if(button.getAttribute('aria-pressed')!==token)button.setAttribute('aria-pressed',token)
+  }
+ }
+ refresh('.material',state.theme)
+ refresh('.backdrop-btn',style)
+ const motion=popup.querySelector('[data-action=motion]')
+ motion.disabled=sys
+ motion.setAttribute('aria-checked',String(sys||state.lowMotion))
+ popup.querySelector('#systemMotion').hidden=!sys
+ const label=style?styleLabel(style):'已隐藏',current=popup.querySelector('#selectedTexture')
+ if(current.textContent!==label)current.textContent=label
+ // Small proofs, never the user's wallpaper. Keep open sections, focus,
+ // and the six palette canvases in place when adjusting a preference.
+ const sheet=popup.querySelector('.quick-texture')
+ if(!sheet.open||sheet.dataset.proofTheme===state.theme)return
+ for(const tile of popup.querySelectorAll('[data-quick-proof]'))Ambient.paintProof(tile,tile.dataset.quickProof)
+ sheet.dataset.proofTheme=state.theme
 }
 function about(){
- dialog('关于刻度 R6','<p>刻度将任务派发、执行、保存、独立验收、资源回收与双向协作清晰分离。收到发起不是已启动，刷新成功不代表任务仍在推进，未接入资源不代表费用为零。</p>'+
- '<p>光学折射层基于 Bilal Abdullah Gürşen 的 liquid-glass 固定提交 492a1cb（含 engine、dom-snapshot 实时折射与周边环境镜面反射、glass-gather 源自 Noman Ijaz 的 GlimmScope、Distortion Waves 源自 Jakub Antalik、Bezel bend 源自 Glisse），图标来自 Lucide 与 Feather。</p>'+
- '<p>动态 ASCII 画境由本机 Canvas 实时生成，可随任务随机切换，也可锁定 '+Ambient.STYLES.slice(1).map(([,label])=>esc(label.split(' · ')[0])).join('、')+' 中的任一风格。</p>'+
- '<details><summary>完整开源许可</summary><pre>'+esc(LICENSES)+'</pre></details><p class="subtle">刻度 R6 候选 · 数据契约 v1 + 可选协作迁移 0001</p>','about')
+ const mark='<svg viewBox="0 0 28 28" fill="none" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><path d="M4 19 7 9M12 23 17 5" stroke="currentColor"/><path d="M22 19 25 9" stroke="var(--accent)"/></svg>'
+ const line=(heading,body)=>'<details><summary>'+heading+icon('ChevronDown',16)+'</summary>'+body+'</details>'
+ const credits='<p>光学折射基于 Bilal Abdullah Gürşen 的 liquid-glass，固定版本 492a1cb。使用 engine、dom-snapshot、环境镜面反射。</p><p>Glass Gather 来自 Noman Ijaz 的 GlimmScope，Distortion Waves 来自 Jakub Antalik，Bezel bend 来自 Glisse。图标来自 Lucide 与 Feather。</p><p>字符画由本机 Canvas 生成，支持 '+(Ambient.STYLES.length-1)+' 种纹理。</p>'
+ const notes='<p>发起、启动、保存、独立验收和资源回收分别记录。页面刷新不等于任务推进；没有资源数据也不等于零费用。</p>'
+ dialog('关于刻度','<div class="edition-mark" data-lens="tile">'+mark+'<div><b>刻度</b><small>任务与进展 · 数据格式 v1</small></div></div>'+
+  '<div class="edition-lines">'+line('如何理解进展',notes)+line('设计与鸣谢',credits)+line('完整开源许可','<pre>'+esc(LICENSES)+'</pre>')+'</div>','about')
+ popup.classList.add('edition')
 }
 function showAlerts(){
  const rows=alertTasks().map(t=>button('task','<span><strong>'+esc(t.title)+'</strong><span>'+esc(issueOf(t))+'</span><small>'+esc(t.next||'暂无下一步')+'</small></span>'+icon('ChevronRight',16),'','attention-item',t.id)).join('')
@@ -129,52 +261,183 @@ function showStep(id){
 }
 function showDrawer(search=false){
  if(!all().length){dataDialog();return}
- dialog('选择任务',sidebar(true),'drawer',true);const active=$('.task-card.chosen');if(active){const list=$('#tasks');list.scrollTop=Math.max(0,list.scrollTop+active.getBoundingClientRect().top-list.getBoundingClientRect().top-list.clientHeight/3)}
- if(search)$('#taskSearch').focus()
+ dialog('选择任务',sidebar(true),'drawer',true,drawerTools())
+ if(search){$('#taskSearch').focus();return}
+ revealSelection(popup)
+}
+function revealSelection(sheet){
+ const active=$('.task-card.chosen')
+ if(!active)return
+ // On short screens the complete sheet, controls included, is the scroller.
+ const list=$('#tasks'),pane=list.scrollHeight>list.clientHeight+1?list:sheet?.querySelector('.dialog-inner')
+ if(pane&&pane.scrollHeight>pane.clientHeight+1){
+  const row=active.getBoundingClientRect(),top=pane.getBoundingClientRect().top
+  if(row.top>=top&&row.top+row.height<=top+pane.clientHeight)return
+  const space=Math.min(pane.clientHeight/3,Math.max(0,(pane.clientHeight-row.height)/2))
+  pane.scrollTop=Math.max(0,pane.scrollTop+row.top-top-space)
+ }
 }
 function restoreAnchor(){
  const el=document.activeElement
  if(!el||el===document.body||popup.open)return ()=>{}
+ if(el.dataset?.mark){
+  const row=queueCard(el),owner=el.closest('.mark-kit'),scope=row?'#tasks':'#hero'
+  if(owner)return ()=>{
+   const group=$$(scope+' .mark-kit').find(kit=>kit.dataset.task===owner.dataset.task&&kit.dataset.attempt===owner.dataset.attempt)
+   const mark=group&&Array.from(group.querySelectorAll('[data-mark]')).find(b=>b.dataset.mark===el.dataset.mark)
+   const dest=mark||group?.closest('.rail-entry')?.querySelector('.task-card')||$(row?'#personalFilter':'#focus')
+   dest?.focus({preventScroll:true})
+  }
+ }
  const info={action:el.dataset.action,value:el.dataset.value,id:el.id,top:el.getBoundingClientRect().top,start:el.selectionStart,end:el.selectionEnd}
  return ()=>{const q=el.isConnected?el:info.id?document.getElementById(info.id):info.action?$$('[data-action]').find(x=>x.dataset.action===info.action&&x.dataset.value===info.value):null
-  if(!q)return
+  if(!q||q===document.activeElement)return
   q.focus({preventScroll:true})
   if(info.start!=null&&typeof q.setSelectionRange==='function')q.setSelectionRange(info.start,info.end)
  }
 }
-function updateRead(){
- let x=$('#pending');if(x)x.remove()
- if(!state.pending)return
- if($('#incomingNote'))$('#incomingNote').textContent='有更新待合并，以下导出仍为当前查看版本。'
- const n=state.pending.events.length-(state.data?.events.length||0)
- const box=document.createElement('div');box.id='pending';box.innerHTML=button('pending',n>0?'查看 '+n+' 条新记录':'查看新版本','RefreshCw','primary')
- document.body.append(box)
-}
-function render({same=false,actions=true}={}){
+function render({same=false,actions=true,clockOnly=false,prior=null,retain=false}={}){
+ clockDeferred=state.staleNotice=false
+ prevFlags=clockFlags()
  const refocus=same?restoreAnchor():()=>{}
- const lastScroll=$('#tasks')?.scrollTop??0
+ const shelf=$('#tasks'),lastScroll=shelf?.scrollTop??0
+ const park=same&&expanded.matches?pinList(shelf):null
  if(!task())state.selected=initialTask()
  const t=task()
+ if(t)state.newIds?.delete(t.id)
  if(actions)ops()
- syncLine();updateRead()
+ syncLine(false,true)
  $('#board').hidden=!t;$('#nil').hidden=!!t
  if(t){
   $('#nil').innerHTML=''
-  $('#rail').innerHTML=expanded.matches?sidebar():''
-  selection();hero(t);detail(t)
-  if($('#tasks'))$('#tasks').scrollTop=lastScroll
+  const patched=expanded.matches&&prior&&patchShelf(shelf,prior)
+  if(!patched)$('#rail').innerHTML=expanded.matches?sidebar():''
+  selection(same)
+  if(retain)syncStepAge(t)
+  else{hero(t);if(!clockOnly)detail(t)}
+  if((retain||patched)&&typeof Collab!=='undefined')Collab.refreshPanel()
+  const fresh=$('#tasks')
+  if(fresh&&!park?.(fresh))fresh.scrollTop=lastScroll
+  if(!same&&expanded.matches)revealSelection()
  }else{
   for(const k of ['rail','body','phoneNav','hero','selection'])document.getElementById(k).innerHTML=''
   nil()
  }
  refocus();paintGlass()
 }
+// New work may sort ahead of what someone is already reading. Restore a
+// visible task, not an old scroll extent. Keep a neighbour if it leaves
+// the filter, and let an intentional search, turn or selection take over.
+function pinList(list,horizontal=false){
+ const scroll=horizontal?'scrollLeft':'scrollTop'
+ if(!list?.clientWidth||list[scroll]<1)return null
+ const selector=horizontal?'.ribbon-pill':'.task-card'
+ const rows=Array.from(list.querySelectorAll(selector))
+ if(!rows.length)return null
+ const start=horizontal?'left':'top',end=horizontal?'right':'bottom'
+ const box=list.getBoundingClientRect(),middle=(box[start]+box[end])/2
+ const points=[]
+ const keep=row=>{
+  if(!row||points.some(v=>v.id===row.dataset.value))return
+  const r=row.getBoundingClientRect()
+  if(r[start]<box[end]&&r[end]>box[start])points.push({id:row.dataset.value,at:r[start]})
+ }
+ if(list.contains(document.activeElement))keep(horizontal?document.activeElement:queueCard(document.activeElement))
+ let a=0,b=rows.length
+ while(a<b){
+  const i=(a+b)>>>1
+  if(rows[i].getBoundingClientRect()[end]>middle)b=i
+  else a=i+1
+ }
+ keep(rows[a]);keep(rows[a-1]);keep(rows[a+1])
+ if(!points.length)return null
+ return fresh=>{
+  if(!fresh?.clientWidth)return false
+  const map=new Map(Array.from(fresh.querySelectorAll(selector),el=>[el.dataset.value,el]))
+  for(const {id,at} of points){
+   const row=map.get(id)
+   if(!row)continue
+   const shift=row.getBoundingClientRect()[start]-at
+   if(Math.abs(shift)>.5)fresh[scroll]+=shift
+   return true
+  }
+  return false
+ }
+}
+// An incoming task should neither unmount its neighbours nor interrupt
+// an action being read. Keep the existing shelf and its controls; build
+// just the rows whose source changed. The old records live only this call.
+function patchShelf(list,previous){
+ if(!list?.clientWidth||!triageOn())return false
+ const count=$('#rail .rail-head .count'),summary=list.querySelector(':scope > .sr[role=status]')
+ if(!count||!summary)return false
+ const rows=visibleTasks()
+ if(!rows.length)return false
+ const old=new Map(previous.tasks.map(t=>[t.id,t]))
+ const mounted=new Map(Array.from(list.querySelectorAll('.task-card'),el=>[el.dataset.value,el]))
+ const prior=list.querySelector('.task-card[tabindex="0"]')?.dataset.value
+ const entry=rows.find(t=>t.id===prior)||rows.find(t=>t.id===state.selected)||rows[0]
+ const keep=new Map(),missing=[]
+ for(const t of rows){
+  const node=mounted.get(t.id)
+  // A note may fall back to a late event independently of the task itself.
+  if(node&&(t.note||previous.events.length===state.data.events.length)&&
+     JSON.stringify(t)===JSON.stringify(old.get(t.id)))keep.set(t.id,node)
+  else missing.push(t)
+ }
+ if(!keep.size)return false
+ if(missing.length){
+  const doc=document.createElement('template')
+  doc.innerHTML=taskRows(missing,entry)
+  for(const el of doc.content.querySelectorAll('.task-card'))keep.set(el.dataset.value,el)
+ }
+ for(const [id,el] of mounted)if(keep.get(id)!==el)el.parentElement.remove()
+ placeRows(list,summary.nextElementSibling,rows,t=>keep.get(t.id).parentElement)
+ if(!prior||prior!==entry.id)queueEntry(keep.get(entry.id))
+ const n=all().length,caption=queueSummary(rows)
+ if(count.textContent!==String(rows.length))count.textContent=String(rows.length)
+ if(summary.textContent!==caption)summary.textContent=caption
+ for(const [key,name,total] of taskCounts(n,alertCount())){
+  const control=list.parentElement.querySelector('.filter[data-value="'+key+'"]')
+  const label=name+'，'+total+' 项'
+  if(control.getAttribute('aria-label')===label)continue
+  control.setAttribute('aria-label',label)
+  const badge=control.querySelector('b')
+  if(badge){badge.hidden=!total;badge.textContent=String(total)}
+ }
+ return true
+}
+function placeRows(parent,cursor,rows,nodeFor){
+ for(const t of rows){
+  const node=nodeFor(t)
+  if(node===cursor)cursor=node.nextElementSibling
+  else if(node.parentElement===parent&&parent.moveBefore)parent.moveBefore(node,cursor)
+  else parent.insertBefore(node,cursor)
+ }
+}
 function initialTask(){
  const rows=visibleTasks()
  return (rows.filter(t=>!facts(t).ended||facts(t).unclosed).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))[0]||rows[0])?.id||''
 }
+// advance() has already proved every old event survives byte-for-byte.
+// A newer stream revision need not replace the selected task's optical
+// surfaces. Retain them only if both its record and its whole event set
+// are unchanged; the two independent clocks still have to be refreshed.
+function currentEdition(prev,data){
+ return !!prev&&state.mode==='live'&&state.view==='overview'&&state.link==='ok'&&!state.pause&&
+  !state.pending&&!state.staleNotice&&state.data.stream===data.stream&&
+  document.documentElement.dataset.historical!=='yes'&&$('#hero .brief')&&$('#viewPanel')&&clockFlags()===prevFlags
+}
+function samePage(prev,data){
+ const next=data.tasks.find(t=>t.id===prev.id)
+ if(JSON.stringify(prev)!==JSON.stringify(next))return false
+ if(data.events.length===state.data.events.length)return true
+ const count=events=>events.reduce((n,e)=>n+(e.taskId===prev.id),0)
+ return count(data.events)===count(state.data.events)
+}
 function setData(data,keep=false){
  const prev=task(),before=prev?.phase
+ const prior=keep&&currentEdition(prev,data)?state.data:null,retain=prior&&samePage(prev,data)
  observationWindow.tape=null
  if(keep&&state.data){const old=new Set(all().map(t=>t.id));for(const t of data.tasks)if(!old.has(t.id))state.newIds.add(t.id)}
  state.data=data;state.bytes=new TextEncoder().encode(JSON.stringify(data)).length;state.pending=null;state.staleNotice=false
@@ -184,7 +447,7 @@ function setData(data,keep=false){
   if(linked&&!visibleTasks().includes(linked))state.filter='all'
   state.selected=linked?.id||initialTask();state.view='overview';state.logs=blankLogs();state.reading='made'
  }
- render({same:keep,actions:!keep});Motion.update(prev,before,keep)
+ render({same:keep,actions:!keep,prior,retain});Motion.update(prev,before,keep)
  if(keep&&task()?.phase!==before&&task()){
   $('#spoken').textContent=task().title+' · '+phaseFor(task())
   if(['blocked','failed'].includes(before)&&!['blocked','failed'].includes(task().phase)||task().phase==='accepted')requestAnimationFrame(()=>Glass.pulse($('.page-control')||$('.hero-glass')))
@@ -193,11 +456,12 @@ function setData(data,keep=false){
  if(state.mode==='live'&&typeof Triage!=='undefined')Triage.sync()
 }
 function resetAll(){
+ if(typeof clearLuoChat==='function')clearLuoChat()
  Deck.clear();if(typeof Triage!=='undefined')Triage.clear();if(typeof Collab!=='undefined')Collab.clear()
  state.unfolded.clear();pausePoll();importId++;dismiss(false);Glass.stopAll();Motion.stop();stopReplay()
  state.newIds.clear();state.cursor='';state.etag='';state.failures=0;state.filter=openingFilter;state.sort='default'
  state.navigated=false;state.reading='made';state.staleNotice=false;composing=false;lastFocus=null;originAction='';prevFlags=''
- if(typeof observationWindow!=='undefined'){observationWindow.span='day';observationWindow.at=0;observationWindow.cursor=null;observationWindow.page=24;observationWindow.tape=null}
+ if(typeof observationWindow!=='undefined'){observationWindow.span='day';observationWindow.at=0;observationWindow.cursor=null;observationWindow.page=24;observationWindow.tape=null;observationWindow.back=null;observationWindow.alerts=false}
  state.data=null;state.pending=null;state.checkedAt=null;state.bytes=0;state.selected='';state.view='overview';state.search='';state.logs=blankLogs();state.pause=false
  $('#spoken').textContent='';$('#notify').textContent='';$('#notify').classList.remove('on')
  $('#file').value=''
@@ -250,7 +514,8 @@ async function refresh(manual){
  const id=++requestIndex,controller=new AbortController();aborter=controller
  const clear=setTimeout(()=>controller.abort(),8000)
  const trigger=$('.target-refresh');trigger?.classList.add('busy')
- if(manual){$('#spoken').textContent='正在检查更新';Glass.light(trigger)}
+ const progress=$('#spoken'),reading='正在检查更新',unavailable='读取未成功，请检查状态栏。'
+ if(manual){progress.textContent=reading;Glass.light(trigger)}
  const before=state.link
  let error='offline'
  try{
@@ -268,9 +533,9 @@ async function refresh(manual){
    error='bad'
    if(!state.etag||response.headers.get('etag')!==state.etag||(!state.pending&&!state.data))throw Error('NO_BASE')
    state.failures=0;state.checkedAt=new Date().toISOString();state.link='ok';syncLine()
-   if(before!=='ok'&&!buffered()&&task()){hero(task());paintGlass()}
+   if(before!=='ok'&&!buffered()&&task())paintGlass()
    if(typeof Collab!=='undefined')Collab.syncLive()
-   if(manual)toast('已核对版本，没有新记录')
+   if(manual)toast('已核对版本，没有新记录',false,'read')
    return
   }
   if(response.status===204){state.etag='';state.checkedAt=new Date().toISOString();error='none';throw Error('NO_DATA')}
@@ -286,56 +551,108 @@ async function refresh(manual){
   state.failures=0;state.etag=v.tasks.length?(response.headers.get('etag')||''):''
   state.checkedAt=new Date().toISOString();state.link=v.tasks.length?'ok':'none'
   if(record!==previous){
-   if(buffered()){state.pending=record;updateRead();syncLine();if(typeof Collab!=='undefined'){Collab.refreshPanel();Collab.syncLive()}}
-   else setData(record,!!state.data)
-  }else {syncLine();if(typeof Collab!=='undefined')Collab.syncLive();if(before!=='ok'&&!buffered()&&task()){hero(task());paintGlass()}}
-  if(manual)toast(record===previous?'已读取，记录没有变化':state.pending?'已收到更新，当前阅读位置不变':'已读取最新记录')
-  else if(!['loading','ok'].includes(before)&&state.link==='ok')toast('数据源已恢复，任务进度以记录为准')
+   // A real first arrival should follow the same task link and opening
+   // filter as a direct visit. There is no reading position to protect.
+   const first=!state.data?.tasks.length&&record.tasks.length>0
+   if(!first&&buffered()){state.pending=record;syncLine();if(typeof Collab!=='undefined'){Collab.refreshPanel();Collab.syncLive()}}
+   else setData(record,!first&&!!state.data)
+  }else{
+   // The same empty revision may be the first valid response after a failure.
+   if(before!==state.link&&!state.data?.tasks.length)render({same:true,actions:false})
+   else syncLine()
+   if(typeof Collab!=='undefined')Collab.syncLive()
+   if(before!=='ok'&&!buffered()&&task())paintGlass()
+  }
+  if(manual)toast(record===previous?'已读取，记录没有变化':state.pending?'已收到更新，当前阅读位置不变':'已读取最新记录',false,'read')
+  else if(!state.modal&&!['loading','ok'].includes(before)&&state.link==='ok')toast('数据源已恢复，任务进度以记录为准',false,'read')
  }catch{
   if(id!==requestIndex)return
   state.failures=error==='none'?0:Math.min(5,(state.failures||0)+1);state.etag=''
   state.link=controller.signal.aborted?'slow':error;if(typeof Collab!=='undefined')Collab.refreshPanel()
-  if(!state.data?.tasks.length)render({same:true,actions:false})
-  else{syncLine();if(!buffered()&&task()){hero(task());paintGlass()}}
-  if(manual||before!==state.link)$('#spoken').textContent='读取未成功，请检查状态栏。'
+  const blank=!state.data?.tasks.length
+  if(blank&&before!==state.link)render({same:true,actions:false})
+  else{syncLine();if(before!==state.link&&!buffered()&&task())paintGlass()}
+  // A successful read can still be visible when the next one fails.
+  // Never remove another action's receipt, e.g. a new note confirmation.
+  for(const k of ['#notify','#dialogStatus']){
+   const msg=$(k)
+   if(msg?._noticeFrom!=='read')continue
+   if(k==='#notify')msg.classList.remove('on');else msg.hidden=true
+   msg.textContent='';msg._noticeFrom=''
+  }
+  if(manual||before!==state.link)progress.textContent=blank&&state.link==='none'?'已连接，暂无任务。':unavailable
  }finally{
   clearTimeout(clear)
-  if(id===requestIndex){if(state.link==='ok'&&typeof Triage!=='undefined')Triage.sync();aborter=null;trigger?.classList.remove('busy');if(manual&&trigger?.isConnected)actionFeedback(trigger,state.link==='ok');planPoll()}
+  if(id===requestIndex){
+   if(state.link==='ok'&&typeof Triage!=='undefined')Triage.sync()
+   aborter=null;trigger?.classList.remove('busy')
+   const ok=state.link==='ok'||(state.link==='none'&&!state.data?.tasks.length)
+   if(progress&&(progress.textContent===reading||ok&&progress.textContent===unavailable))progress.textContent=''
+   if(manual&&trigger?.isConnected)actionFeedback(trigger,ok)
+   planPoll()
+  }
  }
 }
 function pause(){
  stopReplay();state.pause=!state.pause
  if(state.pause)pausePoll()
- ops();syncLine();if(typeof Collab!=='undefined')Collab.refreshPanel();if(task()&&!buffered())hero(task());if(state.modal==='data')dataDialog();paintGlass();$('[data-action=pause]')?.focus({preventScroll:true})
+ ops();syncLine();if(typeof Collab!=='undefined')Collab.refreshPanel();if(task()&&!buffered())hero(task());paintGlass()
  if(!state.pause)refresh(false)
+ if(state.modal==='data')return
+ $('[data-action=pause]')?.focus({preventScroll:true})
  toast(state.pause?'只暂停本页刷新，不会停止后台任务。':'已恢复自动刷新')
 }
 function pending(){
  if(!state.pending)return
- const record=state.pending,anchor=beforeRead()
- if(anchor&&(state.view==='overview'||state.view==='history')){
+ const record=state.pending,anchor=beforeRead()||pinReading()
+ // advance() ensures no earlier task disappears within this stream.
+ const arrivals=record.tasks.length-state.data.tasks.length
+ if(anchor?.key&&(state.view==='overview'||state.view==='history')){
   const delta=record.events.filter(e=>e.taskId===state.selected).length-logsFor(task()).length
   state.logs.limit+=Math.max(0,delta)
  }
  setData(record,true)
  const found=afterRead(anchor)
  if(!found&&state.view==='history')$('#logSearch')?.focus({preventScroll:true})
- if(state.newIds.size){toast('收到 '+state.newIds.size+' 个新任务'+(found?'，原阅读位置已保留':'，当前选择不变'));return}
+ if(arrivals>0){toast('收到 '+arrivals+' 个新任务'+(found?'，原阅读位置已保留':'，当前选择不变'));return}
  toast(found?'已合并新记录，保留阅读位置':'已更新当前视图')
 }
-function rowsOnly(){
- Triage.syncFilter()
+function rowsOnly(followGroup=false,typing=false){
+ if(!typing)Triage.syncFilter()
  const visible=visibleTasks(),cur=task()
  if(!cur&&visible.length){state.selected=initialTask();render();return}
- if(cur&&['active','inbox','watch'].includes(state.filter)&&!visible.includes(cur)){state.selected=initialTask();render();return}
+ // Text entry narrows only the list. Explicit desktop collection changes
+ // can move the selection, using the same history as a direct card click.
+ const follow=followGroup&&!popup.open&&!state.search&&visible.length&&!visible.includes(cur)
  if(!cur&&all().length){render();return}
- renderPulseStrip()
- if(!$('#tasks')){selection();paintGlass();return}
- $('#tasks').innerHTML=taskRows();$('#tasks').scrollTop=0
- $$('.filter').forEach(b=>{const selected=b.dataset.value===state.filter;b.setAttribute('aria-pressed',String(selected));if(selected)b.dataset.lens='pill';else b.removeAttribute('data-lens')})
- const st=$('.sort-toggle');if(st){st.setAttribute('aria-pressed',String(state.sort==='priority'));st.textContent=state.sort==='priority'?'需关注优先':'最近更新'}
+ const sheet=popup.open&&state.modal==='drawer',list=$('#tasks')
+ if(!list){selection();paintGlass();return}
+ // Only the foreground needs to follow keystrokes. Reveal the final
+ // group once, on dismissal, even if the user goes on to another sheet.
+ if(sheet)popup.dataset.refreshShelf='1'
+ if(typing&&visible.length&&(sheet||expanded.matches)){
+  const rows=list.querySelectorAll('.task-card')
+  if(rows.length===visible.length&&visible.every((t,i)=>rows[i].dataset.value===t.id&&(rows[i].dataset.found||'')===searchCue(t)))return
+ }
+ if(!sheet&&!typing)renderPulseStrip()
+ const tally=!sheet&&$('#rail .rail-head .count')
+ if(tally&&tally.textContent!==String(visible.length))tally.textContent=String(visible.length)
+ list.innerHTML=taskRows(visible);list.scrollTop=0
+ if(!typing)$$('.filter').forEach(b=>{const selected=b.dataset.value===state.filter;b.setAttribute('aria-pressed',String(selected));if(selected)b.dataset.lens='pill';else b.removeAttribute('data-lens')})
+ const st=!typing&&$('.sort-toggle')
+ if(st&&st.getAttribute('aria-pressed')!==String(state.sort==='priority')){
+  const {priority,content,hint}=orderChoice()
+  st.setAttribute('aria-pressed',String(priority));st.title=hint;st.innerHTML=content
+ }
+ if(follow)Deck.select(visible[0].id,{immediate:true})
+ else if(!sheet)selection()
  paintGlass()
- selection()
+}
+function clearQuery(){
+ const field=$('#taskSearch')
+ state.search=''
+ if(field)field.value=''
+ rowsOnly();field?.focus({preventScroll:true})
 }
 function view(v,focusTarget=false){
  if(!task())return
@@ -354,103 +671,234 @@ function view(v,focusTarget=false){
  if(focusTarget){
   const a=$('.view[aria-pressed=true]');a?.focus({preventScroll:true})
   const available=innerHeight-(expanded.matches?0:84)
-  if(old&&(old.top<0||old.bottom>available-140))$('.views')?.scrollIntoView({block:'start'})
+  const reserve=v==='collab'?Math.min(365,innerHeight*.48):v==='evidence'?225:140
+  if(old&&(old.top<0||old.bottom>available-reserve))$('.views')?.scrollIntoView({block:'start',behavior:Glass.reduced()?'instant':'smooth'})
  }
 }
-function choose(id,opts){return Deck.select(id,opts)}
-function refreshLog(){
- if(!task()||!$('#eventList'))return
- const old=$('.history .incident')
- if(old)old.remove()
- const f=state.logs
- if(!f.q&&!f.source&&!f.step&&!f.actor&&!f.kind&&!f.try)$('.history .log-filters')?.insertAdjacentHTML('beforebegin',recentIncident(task()))
- $('#eventList').innerHTML=logResult(task())
+function choose(id,opts){
+ if(state.modal==='portfolio'||state.modal==='jump'){
+  const group=boardCollection(state.modal==='jump'?'all':popup.querySelector('.ledger')?.dataset.scope,id)
+  if(state.filter!==group){state.filter=group;rowsOnly()}
+ }
+ return Deck.select(id,opts)
 }
-let chatView=0
+function refreshLog(filterChanged=true){
+ const list=$('#eventList'),t=task()
+ if(!t||!list)return
+ const rows=filteredLogs(t)
+ if(filterChanged){
+  stopReplay();state.cursor=''
+  const badge=$('#logScope')
+  if(badge)badge.innerHTML=scopeBadge(rows.length,logsFor(t).length)
+  const old=$('.history .trace'),r=$('#reel')
+  $('.history .incident')?.remove()
+  if(rows.length<2)old?.remove()
+  else if(old&&r){
+   r.max=rows.length-1;r.value=r.max
+   $('#eventPeek').hidden=!logFacets()
+   const title=old.querySelector('.trace-label')
+   if(title)title.textContent=logFacets()?'筛选回看':'按时间回看'
+  }else list.insertAdjacentHTML('beforebegin',traceMarkup(t,rows))
+  if(!logFacets())list.insertAdjacentHTML('beforebegin',recentIncident(t))
+ }
+ list.innerHTML=logResult(t,rows)
+ if(filterChanged){
+  if(rows.length>1)paintTrace(t,rows)
+  paintGlass()
+ }
+}
+let chatView=0,chatEpoch=0,visibleChat=null
+const chatDrafts=new Map()
+function clearLuoChat(){
+ chatEpoch++;chatView++;chatDrafts.clear()
+ visibleChat?.close();visibleChat=null
+}
 function openLuoChat(t=null){
  if(state.mode!=='live'||document.documentElement.dataset.luoChat!=='on')return
- const thread=t?.id||'luo',attempt=t?.attempt||0,title=t?'当前任务 · '+t.title:'与洛对话',serial=++chatView
- dialog(title,'<div class="luo-thread" aria-live="polite" aria-label="对话记录"></div>'+
-  '<form class="luo-form"><label class="sr" for="luo-input">对洛说</label><textarea id="luo-input" maxlength="2400" placeholder="'+(t?'围绕当前任务写下你想说的话':'写下你想对洛说的话')+'" required></textarea><div class="dialog-actions">'+
-  '<span class="luo-state" role="status">读取中</span><button type="button" data-luo-refresh class="plain">刷新</button><button type="submit" class="primary">发送</button></div></form>','luo-chat')
+ const thread=t?.id||'luo',attempt=t?.attempt||0,title=t?'当前任务 · '+t.title:'与洛对话'
+ const serial=++chatView,session=chatEpoch,key=thread+':'+attempt
+ // Session only. Closing a sheet is not consent to discard a note. A change
+ // of identity, file, data source or page always clears this map.
+ if(!chatDrafts.has(key))chatDrafts.set(key,{text:'',busy:false,edit:0,receipts:new Map()})
+ const draft=chatDrafts.get(key)
+ visibleChat?.close()
+ dialog(title,'<div class="luo-thread" role="log" aria-label="对话记录" tabindex="0"></div>'+
+  '<form class="luo-form"><label class="sr" for="luo-input">对洛说</label><textarea id="luo-input" rows="2" aria-describedby="luoSize" placeholder="'+(t?'围绕这个任务写点什么…':'对洛说…')+'" required></textarea>'+
+  '<div class="collab-issue" id="luoSize" role="status" data-luo-size hidden></div>'+
+  '<div class="dialog-actions"><span class="luo-state" role="status">读取中</span>'+
+  '<button type="button" data-luo-next hidden class="plain">看最新</button>'+
+  '<button type="button" data-luo-refresh class="plain">刷新</button>'+
+  '<button type="submit" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter">发送</button></div></form>','luo-chat')
  const form=popup.querySelector('.luo-form'),list=popup.querySelector('.luo-thread'),status=form.querySelector('.luo-state'),field=form.querySelector('textarea')
- let key=null,sentText=null,sending=false,loading=false,pollTimer=0
+ const latest=form.querySelector('[data-luo-next]'),refresh=form.querySelector('[data-luo-refresh]'),submit=form.querySelector('[type=submit]')
+ let seq=0,pollTimer=0,painted='',following=true
  const active=()=>serial===chatView&&form.isConnected&&popup.open
- const stopChatPoll=()=>{if(pollTimer){clearTimeout(pollTimer);pollTimer=0}}
- const format=(name,msg,role='luo')=>'<div class="luo-message '+role+'"><b>'+name+'</b><p>'+esc(msg)+'</p></div>'
- const wakeLabel=w=>{
-  if(!w)return '待洛领取或回复'
-  if(w.status==='delivered')return '已发出唤醒 · 待洛领取或回复'
-  if(w.status==='queued')return '已保存 · 唤醒待补发（暂未唤醒）'
-  if(w.status==='inactive'||w.status==='disabled')return '已保存 · 自动唤醒已停用（未唤醒）'
-  if(w.status==='failed')return '已保存 · 唤醒未送达（待手工领取）'
+ const stop=()=>{if(pollTimer){clearTimeout(pollTimer);pollTimer=0}}
+ const nowVisible=()=>list.scrollHeight-list.clientHeight-list.scrollTop<36
+ const bottom=()=>{following=true;list.scrollTop=list.scrollHeight;if(latest)latest.hidden=true}
+ const size=form.querySelector('[data-luo-size]')
+ const buttons=()=>{
+  const problem=field.value&&originalIssue(field.value),off=!!(draft.busy||field.disabled||!field.value.trim()||problem)
+  if(submit&&submit.disabled!==off)submit.disabled=off
+  if(size&&size.textContent!==problem){size.textContent=problem;size.hidden=!problem;field.setAttribute?.('aria-invalid',String(!!problem))}
+ }
+ const stamp=s=>s&&Number.isFinite(Date.parse(s))?when(s,true):''
+ const format=(name,msg,role,time,anchor)=>'<div data-line="'+esc(anchor)+'" class="luo-message '+role+'"><div><b>'+name+'</b>'+stamp(time)+'</div><p>'+esc(msg)+'</p></div>'
+ function wakeLabel(w){
+  if(w?.status==='delivered')return '已通知洛 · 待回复'
+  if(w?.status==='queued')return '已保存 · 唤醒待补发'
+  if(w?.status==='inactive'||w?.status==='disabled')return '已保存 · 自动唤醒已停用'
+  if(w?.status==='failed')return '已保存 · 唤醒未送达'
   return '待洛领取或回复'
  }
- const sendReceipt=w=>{
-  if(!w)return ''
-  if(w.status==='delivered')return '已保存并通知原洛'
-  if(w.status==='queued')return '已保存 · 唤醒待补发'
-  if(w.status==='inactive'||w.status==='disabled')return '已保存 · 自动唤醒已停用（未唤醒）'
-  if(w.status==='failed')return '已保存 · 唤醒未送达'
-  return ''
+ function draw(items,follow){
+  let run=0
+  const pending=x=>x&&!x.luo&&!x.child?wakeLabel(x.wake||draft.receipts.get(x.id)):''
+  const html=items.map((x,i)=>{
+   // Quietly group equal consecutive receipts, not messages or replies.
+   const same=pending(x)&&pending(x)===pending(items[i+1])
+   if(same)run++
+   const group=run&&!same?(run+1)+' 条 · ':''
+   if(!same)run=0
+   return format('我',x.body,'mine',x.createdAt,x.id)+
+    (x.luo?format('洛',x.luo,'luo',x.luoAt,x.id+':luo'):'<div class="quiet luo-wait'+(same?' sr':'')+'">'+group+esc(wakeLabel(x.wake||draft.receipts.get(x.id)))+'</div>')+
+    (x.child?format('子代理 · 洛转发',x.child,'child',x.childAt,x.id+':child'):'')
+  }).join('')||'<p class="quiet luo-empty">还没有消息</p>'
+  if(visibleChat?.serial!==serial)return
+  if(html===painted){if(follow)bottom();return}
+  const pinned=!painted||nowVisible()||follow,y=list.scrollTop
+  const anchor=pinned?null:Array.from(list.children).find(c=>c.dataset.line&&c.offsetTop+c.offsetHeight>y)
+  const at=anchor?.dataset.line,dy=anchor?anchor.offsetTop-y:0
+  list.innerHTML=painted=html
+  if(pinned)bottom()
+  else{
+   const moved=at&&Array.from(list.children).find(c=>c.dataset.line===at)
+   list.scrollTop=moved?moved.offsetTop-dy:y
+   if(latest)latest.hidden=nowVisible()
+  }
  }
  async function request(op,args){
   const r=await fetch('/api/v1/luo-chat',{method:'POST',credentials:'same-origin',mode:'same-origin',cache:'no-store',redirect:'manual',headers:{'content-type':'application/json'},body:JSON.stringify({op,args:{thread,attempt,...args}}),signal:AbortSignal.timeout(10000)})
-  if(r.status===401||r.status===403||r.type==='opaqueredirect'||r.redirected){
-   if(active()){list.replaceChildren();field.value='';field.disabled=true;status.textContent='请重新登录'}
+  if(session!==chatEpoch)throw Error('IDENTITY')
+  if([401,403,301,302,303,307,308].includes(r.status)||r.type==='opaqueredirect'||r.redirected||
+     r.status===200&&/^text\/html(?:;|$)/i.test(r.headers?.get('content-type')||'')){
+   resetAll();if(session===chatEpoch)clearLuoChat();state.link=r.status===403?'denied':'auth';render()
    throw Error('IDENTITY')
   }
   if(!r.ok)throw Error('UNCONFIRMED')
   return r.json()
  }
- async function refreshChat(receiptNote='',silent=false){
-  if(loading||!active())return
-  stopChatPoll()
-  loading=true
+ async function read(force=false,silent=false){
+  if(!active())return
+  stop()
+  const ticket=++seq
+  refresh.disabled=true
+  if(!silent&&!draft.busy)status.textContent='读取中'
   try{
    const q=await request('read',{})
-   if(!active())return
+   if(!active()||seq!==ticket)return
    if(q.thread!==thread||q.attempt!==attempt||!Array.isArray(q.items))throw Error('RECEIPT')
-   const html=q.items.map(x=>format('我',x.body,'mine')+(x.luo?format('洛',x.luo,'luo'):'<div class="quiet luo-wait">'+esc(wakeLabel(x.wake))+'</div>')+(x.child?format('子代理原话 · 洛转发',x.child,'child'):'')).join('')||'<p class="quiet">还没有消息。</p>'
-   if(list.innerHTML!==html){
-    list.innerHTML=html
-    list.scrollTop=list.scrollHeight
-   }
+   draw(q.items,force)
    field.disabled=!!q.readOnly
+   buttons()
+   status.textContent=q.readOnly?'任务已结束':draft.busy?'保存中':draft.error||(q.items.length===20?'最近 20 条':'')
    const hasPending=q.items.some(x=>!x.luo)
-   if(q.readOnly)status.textContent='此任务已结束'
-   else if(receiptNote)status.textContent=receiptNote
-   else if(!silent)status.textContent=''
-   if(!q.readOnly&&hasPending&&!document.hidden){
-    pollTimer=setTimeout(()=>refreshChat('',true),3000)
-   }
-  }catch(e){if(active()&&e.message!=='IDENTITY'&&!silent)status.textContent='未能确认，请刷新'}
-  finally{loading=false}
+   if(!q.readOnly&&hasPending&&!document.hidden)pollTimer=setTimeout(()=>{if(!document.hidden)read(false,true)},3000)
+  }catch(e){
+   if(active()&&ticket===seq&&e.message!=='IDENTITY')status.textContent=force?'已保存 · 记录待刷新':'未能读取，请刷新'
+  }finally{if(active()&&ticket===seq)refresh.disabled=false}
  }
- popup.addEventListener('close',stopChatPoll,{once:true})
- form.querySelector('[data-luo-refresh]').onclick=()=>refreshChat('')
- form.addEventListener('submit',async e=>{
-  e.preventDefault();if(!active()||sending||!field.value.trim())return
-  const body=field.value
-  if(body!==sentText||!key){key=crypto.randomUUID();sentText=body}
-  sending=true;status.textContent='保存中'
+ const acknowledge=async(success,unchanged)=>{
+  if(!active())return
+  if(unchanged&&success)field.value=''
+  buttons()
+  if(success)await read(true)
+  else status.textContent=draft.error
+ }
+ // The reader can close this sheet, return, or edit the next line before
+ // a receipt arrives. Resolve only the send's own draft in the same session.
+ async function send(e){
+  e.preventDefault()
+  if(!active()||draft.busy||field.disabled||!field.value.trim()||originalIssue(field.value))return
+  const body=field.value,edit=draft.edit
+  if(body!==draft.sentText||!draft.key){draft.key=crypto.randomUUID();draft.sentText=body}
+  draft.text=body;draft.error='';draft.busy=true;buttons();status.textContent='保存中'
+  let ok=false,unchanged=false
   try{
-   const r=await request('send',{key,body})
-   if(!active())return
+   const r=await request('send',{key:draft.key,body})
+   if(session!==chatEpoch)return
    if(r.item?.thread!==thread||r.item?.attempt!==attempt||r.item?.body!==body)throw Error('RECEIPT')
-   if(field.value===body)field.value=''
-   key=sentText=null
-   await refreshChat(sendReceipt(r.wake))
-  }catch(e){if(active()&&e.message!=='IDENTITY')status.textContent='发送未确认，草稿已保留'}
-  finally{sending=false}
+   const wake=r.item.wake??r.wake
+   if(wake&&r.item.id){
+    draft.receipts.set(r.item.id,wake)
+    if(draft.receipts.size>20)draft.receipts.delete(draft.receipts.keys().next().value)
+   }
+   unchanged=draft.edit===edit&&draft.text===body
+   if(unchanged){draft.text='';draft.range=null;draft.top=0}
+   draft.key=draft.sentText=null;ok=true
+  }catch(e){
+   if(e.message==='IDENTITY'||session!==chatEpoch)return
+   draft.error='发送未确认，草稿已保留'
+  }finally{draft.busy=false}
+  await draft.ack?.(ok,unchanged)
+ }
+ function remember(position=false){
+  if(position)draft.top=field.scrollTop||0
+  draft.text=field.value
+  draft.range=[field.selectionStart,field.selectionEnd,field.selectionDirection]
+ }
+ function stopChatPoll(){
+  stop()
+  if(draft.ack===acknowledge)draft.ack=null
+  if(visibleChat?.serial===serial)visibleChat=null
+  observer?.disconnect()
+  viewport?.removeEventListener('resize',fit)
+  viewport?.removeEventListener('scroll',fit)
+ }
+ const viewport=typeof window!=='undefined'?window.visualViewport:null
+ function fit(){
+  if(!viewport||!active())return
+  const scaled=Math.abs(viewport.scale-1)>.02
+  popup.style.setProperty('--chat-vh',scaled?'100dvh':Math.round(viewport.height)+'px')
+  popup.style.setProperty('--chat-key',scaled?'0px':Math.max(0,Math.round(innerHeight-viewport.height-viewport.offsetTop))+'px')
+ }
+ draft.ack=acknowledge
+ visibleChat={serial,close:stopChatPoll,resume:()=>read(false,true)}
+ field.value=draft.text;buttons()
+ if(draft.range)field.setSelectionRange?.(...draft.range)
+ if(draft.top>0)field.scrollTop=draft.top
+ if(draft.busy)status.textContent='保存中'
+ form.addEventListener('input',e=>{
+  followDraftTail(field,draft.text,e)
+  remember();draft.edit++;buttons()
+  if(draft.error){draft.error='';status.textContent=''}
  })
- refreshChat()
+ field.addEventListener?.('select',remember)
+ field.addEventListener?.('blur',()=>remember(true))
+ form.addEventListener('keydown',e=>{
+  if(e.target===field&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!e.isComposing){
+   e.preventDefault();if(!e.repeat)form.requestSubmit()
+  }
+ })
+ form.addEventListener('submit',send)
+ if(latest)latest.onclick=bottom
+ list.addEventListener?.('scroll',()=>{following=nowVisible();if(latest&&following)latest.hidden=true},{passive:true})
+ const observer=typeof ResizeObserver==='function'?new ResizeObserver(()=>{
+  if(active()&&following&&painted&&!nowVisible())bottom()
+ }):null
+ observer?.observe(list)
+ refresh.onclick=()=>read()
+ popup.addEventListener('close',stopChatPoll,{once:true})
+ viewport?.addEventListener('resize',fit)
+ viewport?.addEventListener('scroll',fit)
+ fit();read()
 }
+
 document.addEventListener('click',e=>{
  const b=e.target.closest('button[data-action]')
  if(!b||b.disabled)return
  const a=b.dataset.action,v=b.dataset.value
- if(!popup.open&&['owner','proof','ticket','traceOpen','alerts','portfolio','map','settings','about','data','drawer','changes','step','jump'].includes(a)&&document.activeElement!==b)b.focus({preventScroll:true})
+ if(!popup.open&&['owner','resource','proof','ticket','traceOpen','alerts','portfolio','map','settings','about','data','drawer','changes','step','jump'].includes(a)&&document.activeElement!==b)b.focus({preventScroll:true})
  switch(a){
  case 'unfold':{
   const id=state.selected,isOpen=state.unfolded.has(id)
@@ -490,7 +938,7 @@ document.addEventListener('click',e=>{
  case 'studio':if(typeof Studio!=='undefined')Studio.toggle();break
  case 'studioClose':if(typeof Studio!=='undefined')Studio.close();break
  case 'openStudioFromSettings':dismiss(false);if(typeof Studio!=='undefined')Studio.open();break
- case 'studioTheme':theme(v);if(typeof Studio!=='undefined')Studio.syncLiveReadout();break
+ case 'studioTheme':if(theme(v)&&typeof Studio!=='undefined')Studio.syncLiveReadout();break
  case 'studioClarity':if(typeof Ambient!=='undefined'){Ambient.setConfig({glassClarity:v});Studio.syncLiveReadout()}break
  case 'studioPhysics':if(typeof Ambient!=='undefined'){Ambient.setConfig({glassPhysics:v});Studio.syncLiveReadout();Glass.nod(b,.24)}break
  case 'studioBgMode':
@@ -524,7 +972,7 @@ document.addEventListener('click',e=>{
  case 'studioBgFit':if(typeof Ambient!=='undefined'){Ambient.setConfig({bgFit:v});Studio.syncLiveReadout()}break
  case 'studioPickImg':$('#bgFile')?.click();break
  case 'studioClearImg':
-  if(typeof Ambient!=='undefined'){Ambient.clearImage();Studio.close();Studio.open();toast('已清除自定义背景图片')}
+  if(typeof Ambient!=='undefined'){Ambient.clearImage();Studio.syncLiveReadout('studioPickImg');toast('已清除自定义背景图片')}
   break
  case 'studioAsciiToggle':if(typeof Ambient!=='undefined'){Ambient.setConfig({asciiEnabled:!Ambient.getConfig().asciiEnabled});Studio.syncLiveReadout()}break
  case 'studioReactiveToggle':if(typeof Ambient!=='undefined'){Ambient.setConfig({reactive:!Ambient.getConfig().reactive});Studio.syncLiveReadout()}break
@@ -540,25 +988,26 @@ document.addEventListener('click',e=>{
    if(intEl)intEl.value=String(patch.intensity)
    if(intVal)intVal.textContent=Math.round(patch.intensity*100)+'%'
    Studio.syncLiveReadout()
-   toast('已开启「依背景图实时字符化」增强模式')
+   toast('字符画已跟随壁纸')
   }
   break
  case 'studioDensity':if(typeof Ambient!=='undefined'){Ambient.setConfig({density:v});Studio.syncLiveReadout()}break
  case 'studioSpeed':if(typeof Ambient!=='undefined'){Ambient.setConfig({speed:Number(v)});Studio.syncLiveReadout()}break
  case 'studioReset':
   if(typeof Ambient!=='undefined'){
-   Ambient.resetStudio();theme('paper');Glass.applyPhysics('authentic')
-   if(typeof Studio!=='undefined'&&Studio.isOpen()){Studio.close();Studio.open()}
-   toast('已还原默认光境、壁纸与 ASCII 设置')
+   theme('paper',true);Glass.applyPhysics('authentic')
+   if(typeof Studio!=='undefined')Studio.syncLiveReadout('studioReset')
+   toast('已还原默认外观')
   }
   break
  case 'backdrop':{
   if(typeof Ambient!=='undefined'){
-   Ambient.setStyle(v)
-   $$('.backdrop-btn').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.value===v)))
+   const cfg=Ambient.getConfig()
+   if(!cfg.asciiEnabled||cfg.style!==v)Ambient.setStyle(v)
+   syncPreferences()
    const lbl=$('.desk-art-cycle i');if(lbl)lbl.textContent=asciiBadgeText()
    if(typeof Studio!=='undefined'&&Studio.isOpen())Studio.syncLiveReadout()
-   toast('ASCII 画境：'+styleLabel(v))
+   if(state.modal!=='settings')toast('ASCII 画境：'+styleLabel(v))
   }
   break
  }
@@ -566,6 +1015,8 @@ document.addEventListener('click',e=>{
  case 'collabRetry':Collab.syncLive(true);break
  case 'policySave':if(task())Collab.savePolicy(task().id);break
  case 'collabPrompt':Collab.setPrompt(v);break
+ case 'mergeLines':Collab.mergeLines();break
+ case 'carryDraft':Collab.carryDraft();break
  case 'collabKind':Collab.setKind(v);break
  case 'collabSend':if(task())Collab.send(task().id);break
  case 'policyToggle':Collab.togglePolicy();break
@@ -573,10 +1024,12 @@ document.addEventListener('click',e=>{
  case 'policyInterval':Collab.setIntervalMin(v);break
  case 'nativeCadence':Collab.changeDaily(v);break
  case 'policyPingNow':Collab.pingNow();break
+ case 'resource':peekResources();break
  case 'owner':{const current=task();if(current)dialog('执行信息',actorPanel(current),'owner');break}
  case 'map':openMap();break
- case 'scope':openMap(v,true);break
- case 'slot':jumpSlot(Number(v));break
+ case 'scope':if(v!==observationWindow.span)openMap(v,true);else jumpSlot(null);break
+ case 'mapBack':returnToBoard();break
+ case 'mapAlerts':mapAlerts();break
  case 'allSlots':jumpSlot(null);$('#sweepTime').focus({preventScroll:true});break
  case 'mapMore':{const m=observationWindow,k=m.page;m.page+=24;mapEntries();document.querySelectorAll('.ribbon-row')[k]?.focus({preventScroll:true});break}
  case 'mapEvent':mapEvent(v);break
@@ -594,14 +1047,15 @@ document.addEventListener('click',e=>{
  case 'data':dataDialog();break
  case 'about':about();break
  case 'settings':settingsDialog();break
+ case 'settingsBack':settingsBack();break
  case 'drawer':showDrawer();break
  case 'alerts':showAlerts();break
  case 'portfolio':showPortfolio(v||'all');break
- case 'incident':state.logs=blankLogs();state.logs.kind='problems';view('history',true);$('.views')?.scrollIntoView({block:'start'});break
+ case 'incident':state.cursor='';state.logs=blankLogs();state.logs.kind='problems';view('history',true);$('.views')?.scrollIntoView({block:'start'});break
  case 'step':showStep(v);break
- case 'material':theme(v);settingsDialog();popup.querySelector('.material[aria-pressed=true]')?.focus();break
- case 'theme':theme(isDarkPalette(state.theme)?'paper':'night');settingsDialog();$('[data-action=theme]')?.focus();break
- case 'motion':Deck.cancel();motion(!state.lowMotion);settingsDialog();$('[data-action=motion]')?.focus();break
+ case 'material':theme(v);syncPreferences();break
+ case 'theme':theme(isDarkPalette(state.theme)?'paper':'night');syncPreferences();break
+ case 'motion':Deck.cancel();motion(!state.lowMotion);syncPreferences();break
  case 'sample':sample();break
  case 'file':$('#file').click();break
  case 'live':if(VARIANT!=='offline')startLive();break
@@ -610,64 +1064,131 @@ document.addEventListener('click',e=>{
  case 'pause':pause();break
  case 'pending':stopReplay();pending();break
  case 'task':choose(v);break
- case 'filter':{const lens=$('.filter[aria-pressed=true]')?.getBoundingClientRect();state.filter=v;rowsOnly();Motion.lens(lens,'.filter[aria-pressed=true]');Motion.enter($('#tasks'));break}
+ case 'filter':{
+  const lens=$('.filter[aria-pressed=true]')?.getBoundingClientRect()
+  state.filter=v;rowsOnly(true)
+  if($('#tasks')){Motion.lens(lens,'.filter[aria-pressed=true]');Motion.enter($('#tasks'))}
+  if(b.classList.contains('queue-more'))($('#tasks .task-card')||$('#phoneNav .ribbon-pill')||$('#phoneNav .shelf-scope'))?.focus({preventScroll:true})
+  break
+ }
+ case 'clearQuery':clearQuery();break
  case 'clearSearch':state.search='';state.filter='all';if($('#taskSearch'))$('#taskSearch').value='';rowsOnly();$('#taskSearch')?.focus();break
  case 'reading':{
-  const width=$('.meter .bar-primary')?.getBoundingClientRect().width
-  state.reading=state.reading==='made'?'saved':'made';hero(task());$('.gauge')?.focus({preventScroll:true})
-  const line=$('.meter .bar-primary')
-  if(width!=null&&line)Motion.animate(line,[{width:width+'px'},{width:line.style.width}],250)
-  Motion.animate($('.digit'),[{opacity:.65},{opacity:1}],175)
-  $('#spoken').textContent=$('.gauge')?.innerText||'';break
+  const summary=switchReading(task(),$('#hero .kpis'))
+  if(!summary)break
+  Motion.animate($('#hero .digit'),[{opacity:.58,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],225)
+  $('#spoken').textContent=summary;break
  }
  case 'luoChat':case 'homeChat':openLuoChat(null);break
  case 'taskChat':if(task()?.id===v)view('collab',true);break
  case 'view':view(v,true);break
- case 'forStep':case 'forActor':dismiss(false);state.logs=blankLogs();state.logs.open=true;state.logs[a==='forStep'?'step':'actor']=v;view('history',true);$('.views')?.scrollIntoView({block:'start'});break
- case 'more':{const old=state.logs.limit;state.logs.limit+=30;refreshLog();const i=$$('#eventList li')[old];if(i){i.tabIndex=-1;i.focus({preventScroll:true})}break}
- case 'clearEvents':state.logs=blankLogs();detail(task());paintGlass();$('#logSearch')?.focus({preventScroll:true});break
+ case 'forStep':case 'forActor':dismiss(false);state.cursor='';state.logs=blankLogs();state.logs.open=true;state.logs[a==='forStep'?'step':'actor']=v;view('history',true);$('.views')?.scrollIntoView({block:'start'});break
+ case 'more':{const old=state.logs.limit;state.logs.limit+=30;refreshLog(false);const i=$$('#eventList li')[old];if(i){i.tabIndex=-1;i.focus({preventScroll:true})}break}
+ case 'clearEvents':stopReplay();state.cursor='';state.logs={...blankLogs(),panel:true};detail(task());paintGlass();$('#logSearch')?.focus({preventScroll:true});break
  }
 })
-popup.addEventListener('cancel',e=>{e.preventDefault();dismiss()})
+popup.addEventListener('cancel',e=>{e.preventDefault();if(state.returnSettings)settingsBack();else dismiss()})
 popup.addEventListener('click',e=>{const r=popup.getBoundingClientRect();if(e.target===popup&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss()})
 function search(e){
  if(e.isComposing||composing)return
  if(e.target.id==='jumpSearch')renderJump()
  if(e.target.id==='sweepTime'){jumpSlot(Number(e.target.value));return}
  if(e.target.id==='reel'){stopReplay();updateTrace()}
- if(e.target.id==='taskSearch'){state.search=e.target.value;rowsOnly()}
+ if(e.target.id==='taskSearch'){state.search=e.target.value;rowsOnly(false,true)}
  if(e.target.id==='logSearch'){state.logs.q=e.target.value;state.logs.limit=30;refreshLog()}
 }
 document.addEventListener('compositionstart',()=>{composing=true})
 document.addEventListener('compositionend',e=>{composing=false;search(e)})
 document.addEventListener('input',search)
+matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change',syncPreferences)
+document.addEventListener('toggle',e=>{
+ if(e.target.id==='sourceStamp'&&e.target.open&&e.target.isConnected&&!e.target.dataset.started){
+  e.target.dataset.started='1';fingerprint(state.data);return
+ }
+ if(e.target.matches?.('.quick-texture,.shortcut-guide')&&e.target.isConnected&&state.modal==='settings'){
+  if(e.target.open){
+   syncPreferences()
+   Motion.animate(e.target.lastElementChild,[{opacity:.68,translate:'0 -4px'},{opacity:1,translate:'0 0'}],180)
+  }
+  return
+ }
+ if(e.target.matches?.('.run-origin')&&e.target.isConnected&&state.modal==='owner'){
+  if(e.target.open)Motion.animate(e.target.lastElementChild,[{opacity:.72,translate:'0 -4px'},{opacity:1,translate:'0 0'}],170)
+  return
+ }
+ if(!e.target.matches?.('.receipt-tools')||!e.target.isConnected)return
+ state.logs.panel=e.target.open
+ if(e.target.open)Motion.enter(e.target.querySelector('.log-filters'))
+ paintGlass()
+},true)
 document.addEventListener('change',e=>{
- if(e.target.id==='personalFilter'){state.filter=e.target.value||'active';rowsOnly();return}
+ if(e.target.id==='personalFilter'){state.filter=e.target.value||'active';rowsOnly(true);return}
  if(e.target.id==='file'){importFile(e.target.files?.[0]);return}
  const key={logKind:'kind',logSource:'source',logActor:'actor',logStep:'step',logTry:'try'}[e.target.id]
  if(key){state.logs[key]=e.target.value;state.logs.limit=30;refreshLog();const b=$('.facets');if(b)b.innerHTML=icon('ListFilter')+facetLabel()}
 })
+// One sequential stop per queue, plus the current row's personal actions.
+// Moving the keyboard cursor does not open a task or mark it as read.
+function queueCard(el){
+ if(!el?.closest?.('#tasks'))return null
+ return el.matches('.task-card')?el:el.closest('.rail-entry')?.querySelector('.task-card')
+}
+function queueEntry(card){
+ const list=card?.closest('#tasks')
+ if(!list)return
+ const prior=list.querySelector('.task-card[tabindex="0"]')
+ if(prior===card)return
+ for(const row of [prior,card]){
+  if(!row)continue
+  const tab=row===card?0:-1
+  row.tabIndex=tab
+  for(const action of row.closest('.rail-entry')?.querySelectorAll('.mark-act')||[])action.tabIndex=tab
+ }
+}
+document.addEventListener('focusin',e=>queueEntry(queueCard(e.target)))
 document.addEventListener('keydown',e=>{
  if(e.isComposing||composing||Triage.engaged())return
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!e.altKey&&!popup.open){e.preventDefault();jump();return}
+ if(e.target.id==='taskSearch'){
+  if(e.key==='Escape'&&state.search){e.preventDefault();clearQuery();return}
+  if(e.key==='Enter'||e.key==='ArrowDown'){
+   const head=$('#tasks .task-card')
+   if(head){
+    e.preventDefault()
+    if(e.key==='Enter')head.click()
+    else{head.focus({preventScroll:true});head.scrollIntoView({block:'nearest'})}
+   }
+   return
+  }
+ }
  if(e.target.id==='sweepTime'&&e.key==='Escape'&&observationWindow.cursor!==null){e.preventDefault();jumpSlot(null);return}
- if(e.target.matches('.view,.filter')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
-  const options=Array.from(e.target.parentElement.querySelectorAll('.view,.filter')).filter(b=>!b.disabled)
+ if(e.target.id==='sweepTime'&&e.key==='Enter'){e.preventDefault();jumpSlot(Number(e.target.value));return}
+ if(e.target.matches('.view,.filter,.scope-tab')&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
+  const options=Array.from(e.target.parentElement.querySelectorAll('.view,.filter,.scope-tab')).filter(b=>!b.disabled)
   const index=options.indexOf(e.target)
   const next=e.key==='Home'?0:e.key==='End'?options.length-1:(index+(e.key==='ArrowLeft'?-1:1)+options.length)%options.length
   e.preventDefault()
   if(index!==next){options[next]?.focus({preventScroll:true});options[next]?.click()}
   return
  }
- if(e.target.matches('.task-card')&&['ArrowDown','ArrowUp','Home','End'].includes(e.key)&&!e.ctrlKey&&!e.metaKey){
-  const list=$$('.task-card'),i=list.indexOf(e.target)
-  const next=e.key==='Home'?0:e.key==='End'?list.length-1:Math.min(list.length-1,Math.max(0,i+(e.key==='ArrowDown'?1:-1)))
-  e.preventDefault();list[next]?.focus({preventScroll:true});list[next]?.scrollIntoView({block:'nearest'});return
+ if(e.target.matches('.task-card')||e.target.matches('.mark-act')){
+  if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
+   const row=queueCard(e.target)
+   if(!row)return
+   const list=$$('.task-card'),i=list.indexOf(row)
+   const next=e.key==='Home'?0:e.key==='End'?list.length-1:Math.min(list.length-1,Math.max(0,i+(e.key==='ArrowDown'?1:-1)))
+   e.preventDefault();list[next]?.focus({preventScroll:true});list[next]?.scrollIntoView({block:'nearest'});return
+  }
  }
  if(state.modal==='jump'){
   const rows=$$('.jump-row'),i=rows.indexOf(document.activeElement)
   if(e.key==='Enter'&&i===-1&&e.target.id==='jumpSearch'){e.preventDefault();rows[0]?.click()}
-  if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();(rows[i+(e.key==='ArrowDown'?1:-1)]||$('#jumpSearch')).focus()}
+  if(i!==-1&&['Home','End'].includes(e.key)){e.preventDefault();rows[e.key==='Home'?0:rows.length-1].focus()}
+  if(['ArrowDown','ArrowUp'].includes(e.key)){
+   e.preventDefault()
+   const n=i===-1&&e.key==='ArrowUp'?rows.length-1:i+(e.key==='ArrowDown'?1:-1)
+   ;(rows[n]||$('#jumpSearch')).focus()
+  }
  }
  if(state.modal==='ticket'&&['ArrowLeft','ArrowRight'].includes(e.key)){
   const k=e.key==='ArrowLeft'?0:1;e.preventDefault();$$('.ticket-actions button')[k]?.click()
@@ -675,6 +1196,14 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'&&replayTimer)stopReplay()
  if(e.target.id==='reel'&&e.key==='Enter'){e.preventDefault();showTicket($('#eventPeek')?.dataset.value);return}
  if(e.isComposing||composing||e.ctrlKey||e.metaKey||e.altKey||popup.open||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.target.closest('#slideCheck,.msg-stream,.composer,.policy-sheet,.quick-prompts'))return
+ if(e.target.matches('.ribbon-pill')&&!e.shiftKey&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)&&!window.getSelection()?.toString()){
+  const b=e.target
+  const next=e.key==='Home'?b.parentElement.firstElementChild:e.key==='End'?b.parentElement.lastElementChild:
+   e.key==='ArrowLeft'?b.previousElementSibling:b.nextElementSibling
+  e.preventDefault()
+  if(next&&next!==b)Deck.select(next.dataset.value,{railKey:true,immediate:e.key==='Home'||e.key==='End'})
+  return
+ }
  if((e.key==='ArrowLeft'||e.key==='ArrowRight')&&!e.shiftKey&&task()&&!window.getSelection()?.toString()){
   e.preventDefault();Deck.go(e.key==='ArrowLeft'?-1:1);return
  }
@@ -684,34 +1213,89 @@ document.addEventListener('keydown',e=>{
  const pane={'1':'overview','2':'evidence','3':'collab','4':'collab'}[e.key]
  if(pane){e.preventDefault();view(pane,true)}
 })
-expanded.addEventListener?.('change',()=>{if(state.modal==='drawer')dismiss(false);if(task()){$('#rail').innerHTML=expanded.matches?sidebar():'';selection();paintGlass()}})
+expanded.addEventListener?.('change',syncNavigation)
+window.addEventListener('resize',syncNavigation,{passive:true})
+function syncNavigation(){
+ // In a sandboxed reader the resize may precede (or replace) the media
+ // change. Only a mismatched surface owns a layout change, not the keyboard.
+ const rail=$('#rail'),wide=expanded.matches
+ if(wide===!!rail.firstElementChild&&wide!==!!$('#phoneNav').firstElementChild)return
+ if(!task())return
+ const group=document.activeElement?.matches('.ribbon-pill,.task-card')
+ if(state.modal==='drawer')dismiss(false)
+ rail.innerHTML=wide?sidebar():''
+ selection()
+ if(wide)revealSelection()
+ if(group){
+  const anchor=$(wide?'.task-card.chosen':'.ribbon-pill.on')||$('.switcher')||$('#taskSearch')
+  anchor?.focus({preventScroll:true})
+ }
+ paintGlass()
+}
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden){pausePoll();Glass.stopAll();stopReplay()}
- else if(state.mode==='live'&&!state.pause&&!['auth','denied'].includes(state.link))refresh(false)
+ else if(state.mode==='live'&&!state.pause&&!['auth','denied'].includes(state.link)){refresh(false);visibleChat?.resume()}
 })
 window.addEventListener('pagehide',()=>{pausePoll();if(state.mode==='live'){resetAll();state.link='loading';render()}})
 window.addEventListener('pageshow',e=>{if(e.persisted&&state.mode==='live')startLive()})
 window.addEventListener('online',()=>{if(state.mode==='live'&&!state.pause&&!['auth','denied'].includes(state.link))refresh(false)})
 window.addEventListener('offline',()=>{if(state.mode==='live'){pausePoll();state.link='offline';syncLine();if(typeof Collab!=='undefined')Collab.refreshPanel();planPoll()}})
-let prevFlags=''
+let prevFlags='',clockDeferred=false
+// Compare against the clock actually painted, not the last poll. A modal
+// may defer a change, but observing that change doesn't consume it.
+function clockFlags(){
+ if(state.mode==='sample'||!state.data)return ''
+ const at=now()
+ return taskDay.format(at)+all().map(t=>{
+  const f=stateOf(t,at)
+  return (f.stale?'s':f.noMovement?'p':'-')+t.resources.map(r=>r.state!=='released'&&at-Date.parse(r.at)>t.staleAfter*1000?'1':'0').join('')
+ }).join('|')
+}
+function checkClock(){
+ if(state.mode==='sample'||document.hidden||!state.data)return
+ const flags=clockFlags()
+ const held=popup.open||Triage.engaged()||Deck.busy()||composing||document.activeElement?.id==='taskSearch'||!!window.getSelection()?.toString()
+ if(held){
+  clockDeferred=true
+  if(flags!==prevFlags){state.staleNotice=!!(task()&&facts(task()).stale);syncLine()}
+  return
+ }
+ clockDeferred=false
+ if(task())syncStepAge(task())
+ if(flags===prevFlags&&!state.staleNotice)return
+ // Reading, typing and scrolling keep their own DOM, selection and
+ // viewport. A clock only changes the surrounding chrome.
+ const body=$('#body'),top=body.getBoundingClientRect().top
+ const anchor=window.scrollY>0?beforeRead():null
+ render({same:true,actions:false,clockOnly:true})
+ if(!afterRead(anchor)&&top<0)window.scrollBy(0,body.getBoundingClientRect().top-top)
+}
+function resumeClock(){
+ if(clockDeferred)queueMicrotask(()=>{if(clockDeferred)checkClock()})
+}
+popup.addEventListener('close',resumeClock)
+$('#markDialog')?.addEventListener('close',resumeClock)
+document.addEventListener('selectionchange',resumeClock)
+document.addEventListener('focusout',resumeClock)
+document.addEventListener('visibilitychange',checkClock)
 setInterval(()=>{
  if(state.mode==='sample'||document.hidden||!state.data)return
+ if(typeof Collab!=='undefined')Collab.pulseTime?.()
  $$('[data-age]').forEach(e=>{const t=age(e.dataset.age);if(e.textContent!==t)e.textContent=t})
- const flags=all().map(t=>phaseFor(t)).join('|')+';'+all().flatMap(t=>t.resources.map(r=>now()-Date.parse(r.at)>t.staleAfter*1000?'1':'0')).join('')
- if(flags!==prevFlags){prevFlags=flags
-  if(!buffered()){state.staleNotice=false;render({same:true,actions:false})}
-  else if(task()&&facts(task()).stale){state.staleNotice=true;syncLine()}
- }
+ checkClock()
 },10000)
 
 /* Personal marks are owner-scoped, separate from the immutable runtime stream. */
 const Triage=(()=>{
  const url='/api/v1/task-triage',modal=$('#markDialog')
- let items=new Map(),ready=false,stale=false,editor=null
+ let items=new Map(),ready=false,stale=false,editor=null,resumeId=''
  let epoch=0,reader,readFlight,writer,wake,repaint,notice,noticeTimer,channel,scope
  const day=86400000
  const beijing=ms=>new Date(ms+8*3600000).toISOString().slice(0,16)
- const fromLocal=input=>Date.parse(input+':00+08:00')
+ const fromLocal=input=>{
+  const ms=Date.parse(input+':00+08:00')
+  return Number.isFinite(ms)&&beijing(ms)===input?ms:NaN
+ }
  const tomorrow=()=>fromLocal(beijing(Date.now()+day).slice(0,10)+'T09:00')
  const current=(t,at=Date.now())=>{
   const mark=items.get(t.id)
@@ -723,40 +1307,66 @@ const Triage=(()=>{
  const matches=(t,f)=>ready&&current(t).state===({inbox:'none',later:'snoozed',handled:'handled'})[f]
  const live=()=>state.mode==='live'&&state.data&&state.link==='ok'&&!state.pause&&!state.pending
  const choice=(op,content,label,attrs='')=>'<button type="button" class="mark-act" data-mark="'+op+'" aria-label="'+esc(label)+'" title="'+esc(label)+'" '+attrs+'>'+content+'</button>'
- function filter(){
-  return '<label class="personal-filter">'+icon('ListTodo',15)+'<select id="personalFilter" aria-label="按个人标记查看，不影响任务运行">'+
-   [['','我的标记'],['inbox','待处理'],['later','稍后处理'],['handled','已处理']].map(([k,v])=>option(k,personalView()?state.filter:'',v)).join('')+'</select>'+icon('ChevronDown',13)+'</label>'
+ function filter(compact=false){
+  return '<label class="personal-filter">'+(compact?'':icon('ListTodo',15))+'<select id="personalFilter" aria-label="按个人标记查看，不影响任务运行">'+
+   [['',compact?'我的':'我的标记'],['inbox','待处理'],['later',compact?'稍后':'稍后处理'],['handled','已处理']].map(([k,v])=>option(k,personalView()?state.filter:'',v)).join('')+'</select>'+icon('ChevronDown',13)+'</label>'
  }
  function syncFilter(){
   const el=$('#personalFilter')
   if(el)el.value=personalView()?state.filter:''
  }
- function controls(t){
+ function controls(t,entry=true){
+  const action=(key,body,label,attrs='')=>choice(key,body,label,entry?attrs:'tabindex="-1" '+attrs)
   const m=current(t),done=m.state==='handled',later=m.state==='snoozed'
   const desc=done?'已处理':later?'稍后 · '+clock(m.until).slice(0,5):''
   const title=later?'稍后处理，'+short(m.until)+'（北京时间）':desc
   return '<div class="mark-kit" data-task="'+esc(t.id)+'" data-attempt="'+t.attempt+'" data-version="'+m.revision+'" data-flag="'+m.state+'" role="group" aria-label="'+esc(t.title+' · 个人标记')+'">'+
    '<span class="mark-tag" title="'+esc(title)+'">'+(desc?icon(done?'Check':'Clock3',13)+esc(desc):'')+'</span>'+
    '<div class="mark-actions">'+
-   choice('later',icon('Clock3',17),later?'修改稍后时间：'+title:'稍后处理','aria-haspopup="dialog"')+
-   choice(done?'none':'done',icon(done?'RotateCcw':'Check',17)+(done?'撤销':'搞定'),done?'撤销已处理':'搞定，仅标记我已处理')+'</div>'+
-   choice('menu',icon(done?'Check':later?'Clock3':'Ellipsis',19),'处理任务：'+t.title+(title?'，'+title:''),'aria-haspopup="dialog"')+'</div>'
+   action('later',icon('Clock3',17),later?'修改稍后时间：'+title:'稍后处理','aria-haspopup="dialog"')+
+   action(done?'none':'done',icon(done?'RotateCcw':'Check',17)+(done?'撤销':'搞定'),done?'撤销已处理':'搞定，仅标记我已处理')+'</div>'+
+   action('menu',icon(done?'Check':later?'Clock3':'Ellipsis',19),'处理任务：'+t.title+(title?'，'+title:''),'aria-haspopup="dialog"')+'</div>'
  }
- function dismissNotice(){clearTimeout(noticeTimer);notice?.remove();notice=null}
+ function dismissNotice(){
+  // Removing a focused Undo synchronously fires focusout. Retire ownership
+  // first so that listener cannot remove the same node and abort the save.
+  const old=notice
+  notice=null;clearTimeout(noticeTimer)
+  old?.remove()
+ }
  function hint(message,back){
   dismissNotice()
   const n=document.createElement('div')
   n.className='mark-notice';n.setAttribute('role','status')
   n.innerHTML='<span>'+esc(message)+'</span>'+(back?choice('undo','撤销','撤销本次个人标记'):'')
-  if(back)n.querySelector('button').onclick=()=>{dismissNotice();save(back)}
+  if(back){
+   const returnTo=document.activeElement
+   n.querySelector('button').onclick=()=>{
+    if(notice!==n)return
+    dismissNotice()
+    if(returnTo?.isConnected)returnTo.focus?.({preventScroll:true})
+    save(back)
+   }
+  }
   ;(popup.open?popup:document.body).append(n)
   notice=n
-  noticeTimer=setTimeout(()=>{if(!n.contains(document.activeElement))dismissNotice()},6500)
+  noticeTimer=setTimeout(()=>{if(notice===n&&!n.contains(document.activeElement))dismissNotice()},6500)
   n.addEventListener('focusout',()=>{if(notice===n)dismissNotice()})
  }
- function hide(){editor=null;if(modal.open)modal.close();modal.replaceChildren()}
+ function hide(){
+  const open=modal.open
+  editor=null;if(open)modal.close();modal.replaceChildren()
+  if(open&&typeof paintGlass==='function')paintGlass()
+  if(open&&typeof Ambient!=='undefined')Ambient.wake?.()
+ }
+ function returned(follow){
+  // Do not dismiss an available undo just because the user left the board.
+  if(notice?.parentNode===popup)document.body.append(notice)
+  const id=resumeId;resumeId=''
+  if(follow&&id&&id===state.selected&&!state.search&&!visibleTasks().some(t=>t.id===id))paint(id)
+ }
  function clear(){
-  epoch++;reader?.abort();writer?.abort();reader=writer=null;ready=stale=false;items.clear();scope=null
+  epoch++;reader?.abort();writer?.abort();reader=writer=null;ready=stale=false;items.clear();scope=null;resumeId=''
   clearTimeout(wake);clearTimeout(repaint);dismissNotice();hide()
   channel?.close();channel=null
  }
@@ -767,40 +1377,59 @@ const Triage=(()=>{
   for(const m of items.values())if(m.state==='snoozed'&&Date.parse(m.until)>now)next=Math.min(next,Date.parse(m.until))
   if(Number.isFinite(next))wake=setTimeout(()=>{paint();schedule()},Math.min(2147483647,next-now+12))
  }
- function paint(){
+ function paint(returnId=''){
   clearTimeout(repaint)
   if(state.mode!=='live'||!state.data)return
-  if(Deck.busy()){repaint=setTimeout(paint,140);return}
+  if(Deck.busy()){repaint=setTimeout(()=>paint(returnId),140);return}
   const focused=document.activeElement,owner=focused?.closest('.mark-kit')
   const zone=owner?.closest('#tasks,#hero,.ledger'),op=focused?.dataset?.mark
   if(personalView()||['active','done','watch'].includes(state.filter)){
    const visible=typeof visibleTasks==='function'?visibleTasks():null
    const linked=typeof routeHint==='function'?routeHint('task'):''
    const cur=typeof task==='function'?task():null
-   if(visible&&(!cur&&visible.length||cur&&['active','inbox','watch'].includes(state.filter)&&!visible.includes(cur)&&cur.id!==linked)){
-    state.selected=typeof initialTask==='function'?initialTask():(visible[0]?.id||'')
-    render();return
+   if(visible&&(!cur&&visible.length||cur&&!state.search&&!popup.open&&!visible.includes(cur)&&(cur.id!==linked||writer||cur.id===returnId))){
+    const next=typeof initialTask==='function'?initialTask():(visible[0]?.id||'')
+    if(cur&&next&&typeof Deck.select==='function')Deck.select(next,{immediate:true})
+    else{
+     state.selected=next;state.view='overview';state.reading='made';state.cursor=''
+     if(typeof blankLogs==='function')state.logs=blankLogs()
+     render();return
+    }
    }
    if(!cur){render();return}
-   const list=$('#tasks'),y=list?.scrollTop||0
-   if(list){list.innerHTML=taskRows();list.scrollTop=y}
+   const list=$('#tasks')
+   if(list){
+    // Personal marks arrive independently of the snapshot. The row,
+    // the count and the keyboard anchor must share the same subset.
+    const y=list.scrollTop||0,park=y>0?pinList(list):null,tally=$('#rail .rail-head .count')
+    const follow=focused?.matches?.('.task-card')&&list.contains(focused)
+    const entry=follow?visible?.find(t=>t.id===focused.dataset.value):undefined
+    if(tally&&visible)tally.textContent=String(visible.length)
+    list.innerHTML=taskRows(visible??undefined,entry)
+    if(!park?.(list))list.scrollTop=y
+    if(follow)list.querySelector('.task-card[tabindex="0"]')?.focus({preventScroll:true})
+   }
    selection();paintGlass()
   }
   if(typeof renderPulseStrip==='function')renderPulseStrip()
+  if(state.modal==='portfolio')refreshPortfolio()
   const aria={active:['进行',all().filter(listedAsActive).length],done:['完成',all().filter(listedAsDone).length]}
   if(typeof alertTasks==='function')aria.watch=['关注',alertTasks().length]
   for(const b of $$('.filter')){
    const a=aria[b.dataset.value]
-   if(a)b.setAttribute('aria-label',a[0]+'，'+a[1]+' 项')
+   if(!a)continue
+   b.setAttribute('aria-label',a[0]+'，'+a[1]+' 项')
+   const count=b.querySelector('b')
+   if(count){count.hidden=!a[1];count.textContent=String(a[1])}
   }
   const tasks=new Map(all().map(t=>[t.id,t]))
   for(const group of $$('.mark-kit')){
    const t=tasks.get(group.dataset.task)
    if(!t||Number(group.dataset.attempt)!==t.attempt)continue
    const m=current(t)
-   if(group.dataset.flag!==m.state||Number(group.dataset.version)!==m.revision)group.outerHTML=controls(t)
+   if(group.dataset.flag!==m.state||Number(group.dataset.version)!==m.revision)group.outerHTML=controls(t,group.closest?.('.rail-entry')?.querySelector('.task-card')?.tabIndex!==-1)
   }
-  if(owner&&zone&&!owner.isConnected){
+  if(owner&&zone&&!owner.isConnected&&!(state.modal==='portfolio'&&popup.contains(document.activeElement))){
    const card=[...zone.querySelectorAll('.mark-kit')].find(x=>x.dataset.task===owner.dataset.task)
    const next=card?.querySelector('[data-mark="'+op+'"]')||card?.querySelector('[data-mark=done],[data-mark=none]')||$('#personalFilter')
    next?.focus({preventScroll:true})
@@ -885,15 +1514,20 @@ const Triage=(()=>{
   const op=button.dataset.mark
   if(op==='done'||op==='none'){save({...base,state:op==='done'?'handled':'none',until:null});return}
   editor=base
-  const custom=beijing(tomorrow())
-  modal.innerHTML='<div class="dialog-head"><h2 id="markTitle">'+(op==='menu'?'处理任务':'稍后处理')+'</h2>'+choice('close',icon('X',18),'关闭个人标记')+'</div>'+
-   '<div class="mark-options"><strong>'+esc(t.title)+'</strong><p id="markNote">个人标记随账号同步，不影响任务运行、验收和计费。</p>'+
-   (op==='menu'&&m.state!=='handled'?choice('done',icon('Check',18)+'搞定','搞定'):'')+
-   (m.state!=='none'?choice('none',icon('RotateCcw',18)+(m.state==='handled'?'撤销已处理':'取消稍后 · '+short(m.until)),'恢复待处理'):'')+
-   '<h3>稍后处理 · 北京时间</h3>'+choice('hour',icon('Clock3',17)+'1 小时后','1 小时后')+
-   choice('tomorrow',icon('CalendarClock',17)+'明天上午 9 点','明天上午 9 点')+
-   '<label for="markWhen">自选时间</label><div class="mark-custom"><input type="datetime-local" id="markWhen" required min="'+beijing(Date.now()+60000)+'" max="'+beijing(Date.now()+366*day)+'" value="'+custom+'">'+choice('custom','确定','确定稍后时间')+'</div><p role="status" id="markError"></p></div>'
+  const later=m.state==='snoozed',handled=m.state==='handled'
+  const custom=beijing(later?Date.parse(m.until):tomorrow())
+  const plate='data-lens="tile" data-glass-item'
+  const end=op==='menu'&&!handled?choice('done',icon('Check',18)+'<b>搞定</b><small>移至完成</small>','搞定','data-lens="tile-focus" data-glass-item'):''
+  const revert=m.state==='none'?'':choice('none',icon('RotateCcw',17)+'<b>'+(handled?'撤销已处理':'取消稍后')+'</b><small>'+(later?custom.slice(5).replace('-','/').replace('T',' '):'恢复待处理')+'</small>','恢复待处理',plate)
+  const presets=choice('hour',icon('Clock3',17)+'<span>1 小时后</span>','1 小时后',plate)+
+   choice('tomorrow',icon('CalendarClock',17)+'<span>明天 9:00</span>','明天上午 9 点',plate)
+  const picker='<details class="mark-picker"'+(later&&op==='later'?' open':'')+'><summary>'+icon('CalendarClock',16)+'自选时间'+icon('ChevronDown',16)+'</summary>'+
+   '<div class="mark-custom"><input type="datetime-local" id="markWhen" aria-label="自选时间" aria-describedby="markError" required min="'+beijing(Date.now()+60000)+'" max="'+beijing(Date.now()+366*day)+'" value="'+custom+'">'+choice('custom','确定','确定稍后时间')+'</div><p role="status" id="markError"></p></details>'
+  modal.innerHTML='<div class="dialog-head"><h2 id="markTitle" class="sr">'+(op==='menu'?'处理任务':'稍后处理')+'</h2><strong id="markTask">'+esc(t.title)+'</strong>'+choice('close',icon('X',18),'关闭个人标记')+'</div>'+
+   '<div class="mark-options">'+end+revert+'<h3>稍后处理 <span>北京时间</span></h3><div class="mark-presets">'+presets+'</div>'+picker+
+   '<p id="markNote">只改个人归类，不影响运行或计费。</p></div>'
   modal.showModal();modal.scrollTop=0
+  if(typeof paintGlass==='function')paintGlass()
   if(typeof Motion!=='undefined')Motion.reveal?.(modal,button)
  }
  async function save(a){
@@ -912,6 +1546,8 @@ const Triage=(()=>{
    const m=validate(result.item)
    if(m.taskId!==t.id||m.taskAttempt!==t.attempt||m.revision!==a.rev+1||m.state!==a.state||m.until!==a.until||
     state.data?.stream!==stream||!all().some(x=>x.id===t.id&&x.attempt===t.attempt))throw Error('CONFLICT')
+   // Confirm the server's reply before scheduling a selection change.
+   if(popup.open&&t.id===state.selected&&!state.search)resumeId=t.id
    items.set(m.taskId,m);paint();schedule()
    if(typeof Motion!=='undefined'&&!Deck.busy()){
     for(const kit of $$('.mark-kit'))if(kit.dataset.task===t.id){
@@ -921,7 +1557,7 @@ const Triage=(()=>{
    }
    try{channel?.postMessage('changed')}catch{}
    const back={id:t.id,attempt:t.attempt,stream,rev:m.revision,state:old.state,until:old.until}
-   hint(a.state==='handled'?'已标记为我已处理，不影响任务运行。':a.state==='snoozed'?'将在 '+short(a.until)+' 回到待处理。':'已恢复待处理。',back)
+   hint(a.state==='handled'?'已移入「完成」，不影响任务运行。':a.state==='snoozed'?'将在 '+short(a.until)+' 回到待处理。':'已恢复待处理。',back)
   }catch(e){
    if(epoch!==version||ctrl!==writer)return
    stale=true
@@ -941,12 +1577,12 @@ const Triage=(()=>{
   if(!op){if(e.target===modal){const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)hide()}return}
   if(op==='close'){hide();return}
   const taskState=op==='done'?'handled':op==='none'?'none':'snoozed'
-  const time=op==='hour'?Date.now()+3600000:op==='tomorrow'?tomorrow():fromLocal($('#markWhen').value)
+  const time=taskState!=='snoozed'?null:op==='hour'?Date.now()+3600000:op==='tomorrow'?tomorrow():fromLocal($('#markWhen').value)
   if(taskState==='snoozed'&&(!Number.isFinite(time)||time<=Date.now()||time>Date.now()+366*day)){
    $('#markError').textContent='请选择未来 366 天内的时间。';$('#markWhen').focus();return
   }
   save({...editor,state:taskState,until:taskState==='snoozed'?new Date(time).toISOString():null})
  })
- return {controls,matches,filter,syncFilter,clear,sync,engaged:()=>modal.open||!!writer,
+ return {controls,matches,filter,syncFilter,clear,sync,returned,engaged:()=>modal.open||!!writer,
   emptyText:()=>stale?'暂时无法核对个人标记，请刷新重试。':!ready?'正在读取个人标记…':'没有匹配的个人标记。'}
 })()

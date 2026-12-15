@@ -125,3 +125,36 @@ test('active resource of unknown rate is not a billing claim',()=>{
  state.filter='active'
  assert.equal(ui.visibleTasks()[0].id,'running')
 })
+
+test('旧记录：把时效写在出处，只出现一次，保留原句与切换计划的时间含义',()=>{
+ const r=render({note:'三份复查报告刚刚到齐。',next:'等待最后一份复查。',confirmedAt:null,updatedAt:at(-15)})
+ const h=text(r.hero)
+ assert.ok(r.facts.stale)
+ assert.match(h,/状态过期.*三份复查报告刚刚到齐。.*上次计划.*等待最后一份复查。/)
+ assert.match(h,/上次.*运行中.*超 10 分钟.*未确认.*17:45:00/)
+ assert.equal(h.match(/10 分钟/g)?.length,1)
+ assert.equal(h.match(/未确认/g)?.length,1)
+})
+test('失败证据过期时，原因仍在正文；不能用不新鲜覆盖失败',()=>{
+ const r=render({phase:'failed',note:'签名摘要未通过。',confirmedAt:at(-25),updatedAt:at(-20)})
+ const h=text(r.hero)
+ assert.match(h,/失败.*签名摘要未通过。.*未确认.*确认于 17:35:00.*更新于 17:40:00/)
+ assert.equal(h.match(/签名摘要未通过/g)?.length,1)
+})
+
+
+test('keep short Chinese ordinals intact without modifying visible or copied task titles',()=>{
+ for(const title of ['公园鸟类观察手册 · 第 2 卷，清点插图、收集修订并复核信息来源','城市地图 · 第17期 · 第八册','索引 A&B（复核）第三次','第１２章']) {
+  const markup=render({title}).hero.match(/<h1>(.*?)<\/h1>/)[1]
+  const expected=title.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+  assert.equal(markup.replaceAll(/<\/?span[^>]*>/g,''),expected)
+  assert.equal(markup.match(/<span class="ordinal">.*?<\/span>/g)?.length,title.split('第').length-1)
+ }
+})
+test('angle brackets are still rejected by the contract before formatting',()=>{
+ assert.throws(()=>render({title:'索引 A&B <复核> 第三次'}),/UNSAFE_TEXT/)
+})
+test('ordinary labels and large values avoid accidental ordinal wrapping',()=>{
+ const title='临时 第 1234567 次，主章：12 · 报告 A'
+ assert(render({title}).hero.includes('<h1>'+title+'</h1>'))
+})

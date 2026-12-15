@@ -4,19 +4,26 @@ function eventInk(kind){
  const n=isDarkPalette(document.documentElement.dataset.theme)
  return ['error','warn','retry'].includes(kind)?(n?'#cd7f6f':'#a54d3e'):['recover','verify','release','persist','progress'].includes(kind)?(n?'#7bb5a2':'#3d7a6a'):(n?'#c89d68':'#9a6b38')
 }
-function traceMarkup(t){
- const rows=logsFor(t)
+function peekCaption(e){
+ return '<span class="peek-stamp k-'+e.kind+'">'+when(e.at)+' <b>'+esc(kinds[e.kind])+'</b></span><span class="peek-text">'+esc(e.text)+'</span>'+icon('ScanLine',15)
+}
+const traceRecords=new WeakMap()
+function traceMarkup(t,rows=filteredLogs(t)){
  if(rows.length<2)return ''
  const select=rows.findIndex(e=>eventKey(e)===state.cursor)
  const idx=select<0?rows.length-1:rows.length-1-select
- return '<div class="trace'+(rows.length===1?' single':'')+'" data-lens="tile"><div class="trace-head"><b>'+icon('AudioLines',16)+' 按时间回看</b><span id="traceIndex"></span>'+
- button('latest','最新','RotateCcw','trace-new','','id="traceNew" aria-label="回到最新"')+(rows.length>1?button('playhead','逐条看','Play','trace-play','','aria-pressed="false" title="按记录顺序，每两秒一条"'):'')+'</div>'+
- '<div class="ruler"><canvas class="ruler-art" aria-hidden="true"></canvas><div class="ruler-thumb" data-lens="trace" data-active="0" aria-hidden="true"></div>'+
- '<input type="range" id="reel" aria-label="按记录顺序回放，左右键切换，回车查看详情" min="0" max="'+(rows.length-1)+'" value="'+idx+'" step="1" '+(rows.length===1?'disabled':'')+'></div>'+
- '<button type="button" data-action="traceOpen" class="read-head" id="eventPeek" aria-label="展开所选记录"></button></div>'
+ const e=rows[rows.length-1-idx],latest=idx===rows.length-1
+ return '<div class="trace" data-lens="tile"><div class="trace-head"><b>'+icon('AudioLines',16)+'<span class="trace-label">'+(logFacets()?'筛选回看':'按时间回看')+'</span></b><span class="trace-pos"><span id="traceIndex">'+(idx+1)+' / '+rows.length+'</span><span id="tracePhase"> · '+(latest?'最新':'历史')+'</span></span>'+
+ button('latest','<span>最新</span>','RotateCcw','trace-new','','id="traceNew" aria-label="回到最新"'+(latest?' hidden':''))+button('playhead','<span>逐条看</span>','Play','trace-play','','aria-label="逐条看" aria-pressed="false" title="按记录顺序，每两秒一条"')+'</div>'+
+ '<div class="ruler"><canvas class="ruler-art" aria-hidden="true"></canvas><div class="ruler-thumb" style="left:'+(idx/(rows.length-1)*100)+'%" data-lens="trace" data-active="0" aria-hidden="true"></div>'+
+ '<input type="range" id="reel" aria-label="按记录顺序回放，左右键切换，回车查看详情" min="0" max="'+(rows.length-1)+'" value="'+idx+'" step="1"></div>'+
+ '<button type="button" data-action="traceOpen" class="read-head" id="eventPeek" data-value="'+esc(eventKey(e))+'" aria-label="展开所选记录"'+(latest&&!logFacets()?' hidden':'')+'>'+peekCaption(e)+'</button></div>'
 }
-function paintTrace(t){
- const rows=logsFor(t).reverse(),track=$('.ruler-art');if(!track)return
+function paintTrace(t,items){
+ const track=$('.ruler-art'),r=$('#reel')
+ if(!track||!r)return
+ const rows=items||filteredLogs(t)
+ traceRecords.set(r,rows)
  const cx=track.getContext('2d'),w=Math.round(track.clientWidth),h=Math.round(track.clientHeight)
  if(cx&&w&&h){
   const scale=Math.min(2,window.devicePixelRatio||1);track.width=w*scale;track.height=h*scale;cx.scale(scale,scale)
@@ -29,7 +36,7 @@ function paintTrace(t){
   const n=rows.length
   cx.fillStyle=dark?'rgba(246,238,224,0.22)':'rgba(68,58,46,0.20)';cx.fillRect(0,h/2,w,1)
   rows.forEach((e,i)=>{
-   const x=n===1?w*.5:3+(w-6)*i/(n-1)
+   const x=n===1?w*.5:3+(w-6)*(n-i-1)/(n-1)
    const k=['error','warn','recover','retry','verify','release'].includes(e.kind)?13:e.kind==='persist'?8:10
    cx.fillStyle=eventInk(e.kind);cx.fillRect(x-1.35,h/2-k,2.7,k*2)
   })
@@ -38,7 +45,7 @@ function paintTrace(t){
 }
 function updateTrace(interact=true){
  const r=$('#reel');if(!r||!task())return
- const rows=logsFor(task()),i=Number(r.value),rev=rows.length-i-1,e=rows[rev]
+ const rows=traceRecords.get(r)||filteredLogs(task()),i=Number(r.value),rev=rows.length-i-1,e=rows[rev]
  if(!e)return
  const pos=rows.length===1?.5:i/(rows.length-1)
  if(interact)state.cursor=rev?eventKey(e):''
@@ -46,10 +53,15 @@ function updateTrace(interact=true){
  thumb.style.left=pos*100+'%'
  const peek=$('#eventPeek')
  r.setAttribute('aria-valuetext',(i+1)+' / '+rows.length+' · '+full(e.at)+' · '+kinds[e.kind]+'，'+e.text)
- $('#traceIndex').textContent=(i+1)+' / '+rows.length+' · '+(rev?'历史':'最新')
+ $('#traceIndex').textContent=(i+1)+' / '+rows.length
+ $('#tracePhase').textContent=rev?' · 历史':' · 最新'
+ // The list itself already opens with the latest report. Once scrubbing,
+ // keep the chosen receipt visible for the whole run, including its end.
+ if(interact||rev)peek.hidden=false
  $('#traceNew').hidden=!rev
- peek.innerHTML='<span class="peek-stamp" style="color:'+eventInk(e.kind)+'">'+when(e.at)+' <b>'+esc(kinds[e.kind])+'</b></span><span class="peek-text">'+esc(e.text)+'</span>'+icon('ScanLine',15)
- peek.dataset.value=eventKey(e)
+ if(peek.dataset.value!==eventKey(e)){
+  peek.innerHTML=peekCaption(e);peek.dataset.value=eventKey(e)
+ }
  if(interact){Glass.mark(thumb);if(!Glass.reduced())Motion.animate(peek.querySelector('.peek-stamp'),[{opacity:.48,transform:'translateY(4px)'},{opacity:1,transform:'none'}],150)}
 }
 // Expand liquid glass loupe while holding/dragging the trace scrubber
@@ -65,27 +77,50 @@ function receiptPath(t,rowsOverride){
  return '<section class="sheet chain checkpoints" data-lens="sheet">'+heading('检查点轨迹','',button('view','全部记录'+icon('ChevronRight',14),'','plain tail','history'))+
   (rows?'<div class="steps">'+rows+'</div>':empty('GitGraph','未收到步骤','记录到达时会出现在这里。'))+'</section>'
 }
+// An individual receipt may be reached from a proof or a step, not just
+// the list. Preserve the active scope only when the requested receipt fits.
+function eventContext(t,key){
+ const whole=logsFor(t),absolute=whole.findIndex(e=>eventKey(e)===key)
+ if(absolute<0)return null
+ if(logFacets()&&(state.view==='overview'||state.view==='history')){
+  const matches=filteredLogs(t),i=matches.findIndex(e=>eventKey(e)===key)
+  if(i>=0)return {whole,absolute,rows:matches,index:i,scoped:true}
+ }
+ return {whole,absolute,rows:whole,index:absolute,scoped:false}
+}
 function showTicket(key){
  const t=task();if(!t)return
- const rows=logsFor(t),index=rows.findIndex(e=>eventKey(e)===key),e=rows[index];if(!e)return
+ const set=eventContext(t,key);if(!set)return
+ const {whole,absolute,rows,index,scoped}=set,e=rows[index]
  const step=t.steps.find(s=>s.id===e.stepId)
  const issue=['warn','error','retry'].includes(e.kind)
- const badgeColor=issue?'warn':''
- const prior=rows.slice(index+1).find(x=>!['error','warn','retry'].includes(x.kind))
- const after=rows.slice(0,index).reverse().find(x=>x.kind==='recover'||x.kind==='verify')
- const context=issue?'<div class="note-context">'+keyValue('此前记录',prior?esc(prior.text):'未观察到')+keyValue('此后恢复或验收',after?esc(after.text):'暂无此类回执')+'</div>':''
+ let context=''
+ if(issue){
+  const prior=whole.slice(absolute+1).find(x=>!['error','warn','retry'].includes(x.kind))
+  const after=whole.slice(0,absolute).reverse().find(x=>x.kind==='recover'||x.kind==='verify')
+  context='<div class="note-context">'+keyValue('此前记录',prior?esc(prior.text):'未观察到')+keyValue('此后恢复或验收',after?esc(after.text):'暂无此类回执')+'</div>'
+ }
  const adjacent=(n,label)=>button('ticket',label,'','secondary',rows[n]?eventKey(rows[n]):'',rows[n]?'':'disabled')
- dialog('记录详情','<div data-lens="tile" class="ticket '+badgeColor+'"><div><span>'+icon(eventGlyph[e.kind],17)+esc(kinds[e.kind])+'</span><b>'+String(rows.length-index).padStart(2,'0')+' / '+rows.length+'</b></div><p>'+esc(e.text)+'</p><time>'+full(e.at)+' 北京时间</time></div>'+
+ const position=rows.length>1||scoped?'<b>'+(scoped?'筛选内 · ':'')+(rows.length-index)+' / '+rows.length+'</b>':''
+ const canFilter=whole.some(row=>row.actor!==e.actor)||scoped&&rows.length<whole.length
+ const actions=whole.length>1||state.view!=='overview'
+  ?'<div class="dialog-actions">'+button('locate','在记录中定位','ScanLine','primary',key)+
+   (canFilter?button('forActor','此执行者的记录','UserRound','secondary',e.actor):'')+'</div>':''
+ dialog('记录详情','<div data-lens="tile" class="ticket '+(issue?'warn':'')+'"><div><span>'+icon(eventGlyph[e.kind],17)+esc(kinds[e.kind])+'</span>'+position+'</div><p>'+esc(e.text)+'</p><time>'+full(e.at)+' 北京时间</time></div>'+
  '<h3>'+esc(t.title)+'</h3>'+keyValue('来源',esc(sources[e.source]))+keyValue('当时执行者',esc(e.actor))+keyValue('尝试次数','第 '+e.attempt+' 次')+
  (step?keyValue('所属步骤',esc(step.name)):'')+context+
- '<div class="ticket-actions">'+adjacent(index+1,'上一条')+adjacent(index-1,'下一条')+'</div>'+
- '<div class="dialog-actions">'+button('locate','在记录中定位','ScanLine','primary',key)+button('forActor','此执行者的记录','UserRound','secondary',e.actor)+'</div>','ticket')
+ (rows.length>1?'<div class="ticket-actions">'+adjacent(index+1,'上一条')+adjacent(index-1,'下一条')+'</div>':'')+
+ actions,'ticket')
  popup.classList.add('slip');popup.dataset.receipt=key
 }
 function locate(key){
- const t=task(),index=logsFor(t).findIndex(x=>eventKey(x)===key)
- if(index<0)return
- dismiss(false);state.logs=blankLogs();state.logs.limit=Math.ceil((index+1)/30)*30;view('history',false)
+ const t=task(),set=t&&eventContext(t,key)
+ if(!set)return
+ dismiss(false)
+ if(!set.scoped)state.logs=blankLogs()
+ state.cursor=set.index?key:''
+ state.logs.limit=Math.max(state.logs.limit,Math.ceil((set.index+1)/30)*30)
+ view('history',false)
  const node=$$('[data-event]').find(e=>e.dataset.event===key)
  if(node){node.classList.add('target-event');node.scrollIntoView({block:'center'});node.querySelector('button').focus({preventScroll:true})}
 }
@@ -105,29 +140,82 @@ function facetLabel(){
  return '更多筛选'+(n?' · '+n:'')
 }
 function jump(){
- dialog('快速切换','<label class="inputbox">'+icon('Search',15)+'<input type="search" maxlength="100" autocomplete="off" aria-label="输入任务、执行者或操作" placeholder="输入任务、执行者或操作" id="jumpSearch"></label><div id="jumpList"></div>','jump')
- popup.classList.add('palette');renderJump();$('#jumpSearch').focus({preventScroll:true})
+ const box='<label class="inputbox">'+icon('Search',17)+'<input type="search" maxlength="100" autocomplete="off" enterkeyhint="go" aria-label="输入任务、成员、模型或操作" placeholder="任务 / 模型 / 操作" id="jumpSearch"></label>'
+ dialog('快速切换','<div id="jumpList"></div>','jump',false,box)
+ renderJump()
 }
 function renderJump(){
  const input=$('#jumpSearch');if(!input)return
- const q=normalized(input.value)
- const tasks=all().filter(t=>anyTag(t,q)).slice(0,7)
+ const q=normalized(input.value),list=$('#jumpList')
+ // Seven suggestions before typing. After a query, no hidden eighth match.
+ // Keep source order inside each group, with title hits ahead of metadata.
+ const titles=[],other=[]
+ for(const t of all()){
+  const cue=findTag(t,q)
+  if(cue===null)continue
+  ;(cue?other:titles).push({t,cue})
+  if(!q&&titles.length===7)break
+ }
+ const tasks=titles.concat(other)
  const chatOn=state.mode==='live'&&document.documentElement.dataset.luoChat==='on'
  const actions=[...(task()?[['overview','进展与记录','LayoutDashboard'],['evidence','交付与资源','ShieldCheck'],['collab','任务协作与对话','Waypoints'],['portfolio','任务总览','Layers']]:[]),
   ...(chatOn?[['homeChat','与洛对话（全局）','MessagesSquare']]:[]),
   ['settings','光境主题、ASCII 画境与设置','Settings2'],['data','数据来源与导出','Database']]
- const rows=tasks.map(t=>button('task','<span>'+esc(t.title)+'</span>'+phaseBadge(t),'CircleDot','jump-row',t.id)).join('')+
- actions.filter(([,title])=>normalized(title).includes(q)).map(([v,title,i])=>button('jumpTo',title,i,'jump-row',v)).join('')
- $('#jumpList').innerHTML=rows||empty('Search','没有匹配项','可按任务名、执行者或操作名查找。')
+ const commands=actions.filter(([,title])=>normalized(title).includes(q))
+ const rows=tasks.map(({t,cue})=>button('task','<span class="jump-title">'+esc(t.title)+'</span>'+phaseBadge(t)+findHint(cue),'','jump-row jump-task',t.id)).join('')+
+ commands.map(([v,title,i])=>button('jumpTo',title,i,'jump-row',v)).join('')
+ const info=q?'<span class="sr" role="status">'+tasks.length+' 个任务，'+commands.length+' 个操作</span>':''
+ const markup=info+(rows||empty('Search','没有匹配项',''))
+ if(list._results===markup)return
+ list.innerHTML=markup;list._results=markup
+ list.scrollTop=0
  if(typeof paintGlass==='function')paintGlass()
 }
+// A single place for the version waiting on the reader, then new tasks.
+// The record count is for the entire source, never for the selected job.
 function changeBar(){
- const target=$('#changes');if(!target)return
- const items=all().filter(t=>state.newIds?.has(t.id)&&t.id!==state.selected)
- target.innerHTML=items.length&&!state.pending?button('changes',items.length===1?'新任务 · '+esc(items[0].title):items.length+' 个新任务','ListTree','arrivals'):''
+ const slot=$('#changes');if(!slot)return
+ const previous=slot.querySelector('button'),pending=state.pending
+ let label='',caption='',compact='',kind='',glyph=''
+ if(pending){
+  const n=pending.events.length-(state.data?.events.length||0)
+  kind='pending';glyph='Inbox'
+  label=n>0?'查看 '+n+' 条新记录':'查看新版本'
+  caption=n>0?n+' 条更新':'有更新'
+  compact='更新'
+ }else if(state.newIds?.size){
+  const rows=unseenArrivals()
+  if(rows.length){
+   kind='changes';glyph='ListTree'
+   label=rows.length===1?'新任务 · '+rows[0].title:rows.length+' 个新任务'
+   caption=rows.length+' 个新任务'
+   compact='新任务'
+  }
+ }
+ const held=previous&&previous===document.activeElement
+ if(!kind){
+  if(previous)slot.replaceChildren()
+  if(held&&task())$('#focus')?.focus({preventScroll:true})
+  return
+ }
+ if(previous?.dataset.action===kind&&previous.title===label)return
+ // Keep focus, capture and the tab stop when another batch arrives.
+ if(previous?.dataset.action===kind){
+  previous.title=label;previous.setAttribute('aria-label',label)
+  previous.querySelector('.delivery-copy').textContent=caption
+  return
+ }
+ const content='<span class="delivery-copy">'+caption+'</span><span class="delivery-mini">'+compact+'</span>'
+ const btn=button(kind,content,glyph,'delivery','','title="'+esc(label)+'" aria-label="'+esc(label)+'"'+(kind==='changes'?' aria-haspopup="dialog"':''))
+ slot.innerHTML=pending?'<div id="pending">'+btn+'</div>':btn
+ if(held)slot.querySelector('button')?.focus({preventScroll:true})
+}
+
+function unseenArrivals(){
+ return all().filter(t=>t.id!==state.selected&&state.newIds.has(t.id))
 }
 function showChanges(){
- dialog('新任务',all().filter(t=>state.newIds.has(t.id)).map(t=>button('task','<span>'+esc(t.title)+'</span>'+phaseBadge(t),'CircleDot','jump-row',t.id)).join('')+
+ dialog('新任务',unseenArrivals().map(t=>button('task','<span>'+esc(t.title)+'</span>'+phaseBadge(t),'CircleDot','jump-row',t.id)).join('')+
  '<div class="dialog-actions">'+button('markAll','全部标为已看','CheckCheck','secondary')+'</div>','changes')
 }
 function beforeRead(){
@@ -143,8 +231,38 @@ function beforeRead(){
  if(!anchor||offset>=innerHeight)return null
  return {key:anchor.dataset.event,offset}
 }
+// Source notices and historical labels can change the height above a
+// paragraph. Anchor what is being read, not the old scrollTop.
+function pinReading(){
+ if(!(document.documentElement.scrollTop>70)||!task()||$('#book.turning'))return null
+ const base=$('#body')?.getBoundingClientRect().top
+ if(!(base<innerHeight))return null
+ const mark={base,owner:state.selected,view:state.view}
+ if(state.view==='evidence'){
+  for(const row of $$('#viewPanel [data-read-key]')){
+   const r=row.getBoundingClientRect()
+   if(r.bottom<=56)continue
+   if(r.top<innerHeight*.5){mark.target=row.dataset.readKey;mark.offset=r.top}
+   break
+  }
+ }
+ return mark
+}
 function afterRead(where){
  if(!where)return false
+ if('base' in where){
+  if(where.owner!==state.selected||where.view!==state.view||$('#book.turning'))return false
+  const pin=where.target&&$$('#viewPanel [data-read-key]').find(el=>el.dataset.readKey===where.target)
+  const section=pin||$('#body')
+  if(!section)return false
+  const desired=pin?where.offset:where.base
+  const drift=section.getBoundingClientRect().top-desired
+  if(Math.abs(drift)<=.5)return true
+  const y=window.scrollY
+  window.scrollBy(0,drift)
+  // The end of a shorter document may clamp the restore.
+  return Math.abs(window.scrollY-y-drift)<1
+ }
  const row=$$('[data-event]').find(n=>n.dataset.event===where.key)
  if(!row)return false
  window.scrollBy(0,row.getBoundingClientRect().top-where.offset)
@@ -164,9 +282,10 @@ window.addEventListener('resize',()=>{if(traceResize)cancelAnimationFrame(traceR
 
 let replayTimer=null
 function stopReplay(){
+ if(replayTimer===null&&$('.trace-play')?.getAttribute('aria-pressed')!=='true')return
  clearTimeout(replayTimer);replayTimer=null
  const btn=$('.trace-play')
- if(btn){btn.innerHTML=icon('Play',14)+'逐条看';btn.setAttribute('aria-pressed','false')}
+ if(btn){btn.innerHTML=icon('Play',16)+'<span>逐条看</span>';btn.setAttribute('aria-label','逐条看');btn.setAttribute('aria-pressed','false')}
 }
 function replay(){
  if(replayTimer){stopReplay();return}
@@ -181,6 +300,6 @@ function replay(){
   if(Number(r.value)===n){stopReplay();return}
   replayTimer=setTimeout(step,2000)
  }
- btn.innerHTML=icon('Pause',14)+'暂停';btn.setAttribute('aria-pressed','true')
+ btn.innerHTML=icon('Pause',16)+'<span>暂停</span>';btn.setAttribute('aria-label','暂停');btn.setAttribute('aria-pressed','true')
  step()
 }

@@ -144,15 +144,52 @@ const Motion=(()=>{
  }
  function update(before,previous,unchanged){
   const t=task();if(!t||off())return
-  if(!unchanged&&before?.id!==t.id){animate($('.brief'),[{opacity:.82,translate:'0 4px'},{opacity:1,translate:'0 0'}],210)}
-  else if(previous!==t.phase||before?.progress?.made!==t.progress?.made||before?.progress?.saved!==t.progress?.saved){
-   for(const e of $$('.kpis strong,.hero-meta .tag'))animate(e,[{translate:'0 8px',opacity:.55},{translate:'0 -1px',opacity:1},{translate:'0 0'}],340)
-   if(previous!==t.phase)wave('center',['blocked','failed'].includes(t.phase)?'danger':t.phase==='accepted'?'jade':'amber')
-   const bar=$('.meter .bar-primary'),p=before?.progress,field=state.reading==='saved'&&t.progress?.needsSave?'saved':'made'
-   if(bar&&p?.total&&p[field]!=null&&before.id===t.id&&p.total===t.progress?.total&&p[field]!==t.progress?.[field]){
-    animate(bar,[{width:(100*p[field]/p.total)+'%'},{width:bar.style.width}],280)
+  if(before?.id!==t.id){
+   if(!unchanged)animate($('.brief'),[{opacity:.82,translate:'0 4px'},{opacity:1,translate:'0 0'}],210)
+   return
+  }
+  const tick=el=>animate(el,[{translate:'0 4px',opacity:.64},{translate:'0 0',opacity:1}],220)
+  if(previous!==t.phase){
+   tick($('#hero .hero-meta .tag'))
+   wave('center',['blocked','failed'].includes(t.phase)?'danger':t.phase==='accepted'?'jade':'amber')
+  }
+  // A new report may have no measurable units at all. Let the engraved
+  // seal settle once, but never on page reads, heartbeats or unchanged copy.
+  if(unchanged&&state.mode==='live'&&state.view==='overview'&&state.link==='ok'&&!state.pause&&!state.pending&&
+   previous===t.phase&&before.attempt===t.attempt&&t.progressAt&&t.progressAt>(before.progressAt||'')){
+   const note=t.note&&before.note!==t.note&&shortNote(t,true)!==shortNote(before,true)
+   const plan=t.next&&before.next!==t.next&&planText(t)!==planText(before)
+   const line=note?$('#hero .summary'):plan?$('#hero .next span'):null
+   const f=facts(t)
+   if(line&&!f.stale&&!f.noMovement&&!f.ended){
+    const r=line.getBoundingClientRect()
+    if(r.width&&r.bottom>0&&r.top<innerHeight){
+     animate(line,[{translate:'0 3px'},{translate:'0 0'}],216)
+     const seal=$('#hero .imprint')
+     if(seal?.getClientRects().length)animate(seal,[
+      {transform:'rotate(-9deg) scale(.96,.82)'},{transform:'rotate(3deg) scale(1.025,1.04)',offset:.48},
+      {transform:'rotate(-1deg) scale(1,.99)',offset:.78},{transform:'none'}
+     ],460,{easing:'cubic-bezier(.25,.68,.35,1)'})
+    }
    }
   }
+  const p=before.progress,q=t.progress
+  if(!p||!q||before.attempt!==t.attempt||p.unit!==q.unit)return
+  const primary=state.reading==='saved'&&q.needsSave&&q.made!=null&&q.saved!=null&&q.total?'saved':'made'
+  const secondary=primary==='saved'?'made':'saved'
+  if(p[primary]!==q[primary])tick($('#hero .kpis strong'))
+  if(q.needsSave&&p[secondary]!==q[secondary])tick($('#hero .kpis .subcount'))
+  if(!p.total||p.total!==q.total||p.needsSave!==q.needsSave||q.made==null)return
+  // The pale and solid lengths have different clocks. A new generated
+  // unit must never make the acknowledged length jump or run backwards.
+  const sweep=(layer,field)=>{
+   const from=p[field],to=q[field]
+   if(from==null||to==null||to<=from)return
+   const el=$('#hero .meter .bar-'+layer)
+   if(el)animate(el,[{transform:'scaleX('+(from/to)+')'},{transform:'scaleX(1)'}],280)
+  }
+  sweep('made','made')
+  sweep('primary',q.needsSave?'saved':'made')
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
  window.addEventListener('pagehide',drop)

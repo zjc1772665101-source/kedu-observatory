@@ -174,7 +174,7 @@ dialog.wide,dialog.atlas-pop{width:min(940px,calc(100vw - 28px))}
 .grad-dot{width:14px;height:14px;border-radius:50%;border:1px solid var(--hair-strong);display:inline-block;flex:none}
 
 .st-dropzone{padding:12px;border-radius:14px;border:1px dashed var(--hair-strong);background:var(--wash);display:flex;flex-direction:column;gap:8px;transition:border-color .18s var(--ease),background-color .18s var(--ease)}
-.st-dropzone.over{border-color:var(--accent);background:var(--tap)}
+#stPanel-wall.drop-active [data-action="studioBgMode"][data-value="image"],#stPanel-wall.drop-active .st-dropzone{background:var(--tap);color:var(--ink)}
 .st-drop-info strong{display:block;font-size:.86rem;font-weight:600;color:var(--ink)}
 .st-drop-info small{display:block;font-size:.76rem;color:var(--mute);margin-top:2px;line-height:1.45}
 .st-drop-actions,.st-reroll-bar{display:flex;gap:8px;flex-wrap:wrap}

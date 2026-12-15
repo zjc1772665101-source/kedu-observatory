@@ -18,7 +18,7 @@ const Glass=(()=>{
  const COHESION_BASE={...GL.COHESION}
  const PRESS_SCALE=1.08,HOVER_SCALE=1.04,HOVER_GROW=.08,MAX_GROW_PX=6,DROPLET_GAP=.25
  const PULSE_TIME=.16,NOD_AT=.15,PULSE_KICK={x:24,y:20},PULSE_BEND={amount:.5,in:30,out:5,even:4,back:12}
- let physicsMode='authentic',muted=false,webgl=null,cancel=null,stop=null,webglReady=false,scrollLockUntil=0,wobbleMul=1.0,refreshGen=0
+ let physicsMode='authentic',muted=false,webgl=null,cancel=null,stop=null,webglReady=false,scrollLockUntil=0,wobbleMul=1.0
  const active=new Map()
  const tracks=new Map()
  const switches=new Map()
@@ -30,15 +30,96 @@ const Glass=(()=>{
  // The engine listens on window capture: merely suppressing paintGlass() still
  // relights every visible view on each held-pointer event. Freeze its inputs,
  // not its canvases. IO keeps reporting the real visibility through the setter.
- let deckHeld=false,armed=false,restoring=null,interrupted=false
+ let deckHeld=false,armed=false,restoring=null,interrupted=false,refreshGen=0,wallOnly=false
+ // The native top layer keeps the page mounted, but it cannot be
+ // interacted with under a backdrop. Stop its spring/render passes while
+ // covered. Keep the actual intersection sensor and dirty flags intact.
+ const sheetById=id=>typeof document!=='undefined'&&document.getElementById?.(id)
+ const mainSheet=sheetById('popup'),markSheet=sheetById('markDialog')
+ const ownsLight=sheet=>markSheet?.open?sheet===markSheet:mainSheet?.open?sheet===mainSheet:!sheet||sheet.open
+ markSheet?.addEventListener?.('close',()=>{if(!reduced()&&!document.hidden)webgl?.wake()})
+ const paperViews=new WeakSet()
+ function showWall(on){
+  wallOnly=!!on
+  if(!document.hidden&&!reduced())webgl?.wake()
+ }
  const onscreen=new WeakMap()
- const canDraw=view=>!armed&&!deckHeld&&(!restoring||restoring.ready.has(view))
+ let tuning=null,glazeFrame=0,glazeTimer=0
+ const canDraw=(view,sheet)=>!armed&&!deckHeld&&(wallOnly?paperViews.has(view):ownsLight(sheet)&&(tuning?view===tuning.view:!restoring||restoring.ready.has(view)))
+ // A continuous edit changes one physical handle, not every glass pane.
+ // The real scene and form values remain live. Park the other optical
+ // layers until key-up / change / a quiet moment, then re-sample once.
+ function tune(input){
+  if(!webgl||reduced()||document.hidden||armed||deckHeld)return
+  const touched=!!(tuning?.changed||glazeFrame)
+  if(glazeFrame){cancelAnimationFrame(glazeFrame);glazeFrame=0}
+  const wrap=input.closest('.glass-range')
+  tuning={view:wrap?ranges.get(wrap)?.view:null,changed:touched}
+  clearTimeout(glazeTimer);glazeTimer=setTimeout(settleTune,180)
+ }
+ function deferArt(){
+  if(!tuning)return false
+  tuning.changed=true
+  return true
+ }
+ function stopTuning(){
+  const changed=!!(tuning?.changed||glazeFrame)
+  if(glazeFrame)cancelAnimationFrame(glazeFrame)
+  clearTimeout(glazeTimer)
+  glazeFrame=glazeTimer=0;tuning=null
+  return changed
+ }
+ function settleTune(){
+  if(!tuning)return
+  const changed=stopTuning()
+  if(!webgl||reduced()||document.hidden)return
+  webgl.wake()
+  if(!changed)return
+  const plates=[]
+  for(const [el,q] of active){
+   if(el.isConnected&&onscreen.get(q.view)?.()&&!el.closest('#studioDrawer'))plates.push([el,q])
+  }
+  const advance=()=>{
+   glazeFrame=0
+   if(tuning||reduced()||document.hidden)return
+   if(armed||deckHeld||restoring){glazeFrame=requestAnimationFrame(advance);return}
+   while(plates.length){
+    const [el,q]=plates.shift()
+    if(!el.isConnected||active.get(el)!==q||!onscreen.get(q.view)?.())continue
+    q.view.repaint=true;webgl?.wake()
+    break
+   }
+   if(plates.length)glazeFrame=requestAnimationFrame(advance)
+  }
+  if(plates.length)glazeFrame=requestAnimationFrame(advance)
+ }
+ // Keep pointer-directed rim light near the hand. Only the lamp's aim
+ // changes: no layout reads or shadow event target, no change to PRESS,
+ // spring, backdrop, melt or the actual resting reflection. The engine
+ // already keeps its sent uniforms and can skip an unchanged far rim.
+ let cursorX,cursorY
+ function followMouse(e){
+  if(e.pointerType!=='mouse')return
+  cursorX=e.clientX;cursorY=e.clientY
+ }
  function addOptic(view){
   let inView=view.visible
-  const step=view.step
+  const step=view.step,sheet=view.canvas?.closest?.('dialog')
+  if(view.canvas?.closest?.('#wallPreview'))paperViews.add(view)
+  const lens=view.lens
+  let near=false
+  // Hysteresis keeps a slowly moving pointer from flickering at the rim.
+  if(lens)view.lens=refresh=>{
+   const m=lens(refresh)
+   if(!m?.cursorLight||cursorX===undefined||view.held)return m
+   const s=m.scale>0?m.scale:1,reach=near?92:64
+   near=Math.abs(cursorX-m.screenX-m.bodyX*s)<=m.hx*s+reach&&Math.abs(cursorY-m.screenY)<=m.hy*s+reach
+   m.cursorLight=near
+   return m
+  }
   onscreen.set(view,()=>inView)
-  Object.defineProperty(view,'visible',{enumerable:true,get:()=>inView&&canDraw(view)&&(!view.dormant||view.dirty||view.repaint),set:v=>{if(v&&!inView)view.dirty=true;inView=v}})
-  view.step=(dt,still)=>inView&&canDraw(view)&&step(dt,still)
+  Object.defineProperty(view,'visible',{enumerable:true,get:()=>inView&&canDraw(view,sheet)&&(!view.dormant||view.dirty||view.repaint),set:v=>{if(v&&!inView)view.dirty=true;inView=v}})
+  view.step=(dt,still)=>inView&&canDraw(view,sheet)&&step(dt,still)
   webgl.add(view)
  }
  // Pause pending GPU work on the *first* eligible touch, without claiming
@@ -66,26 +147,54 @@ const Glass=(()=>{
   const changed=interrupted||[...active.keys()].some(el=>!el.isConnected)
   interrupted=false
   if(!changed||!webgl||document.hidden||reduced()){webgl?.wake();return}
+  reassemble(false)
+ }
+ function retint(){
+  if(!webgl||reduced())return
+  stopTuning()
+  // Two fast choices can land back on the previous theme before a paint.
+  // Invalidate the saved signature so drawn() still restores the live lens.
+  refreshGen++
+  // Color is sampled from the current palette in lens(), not at mount.
+  // Withhold only the old ink until drawn() presents the new colors.
+  // The element, its texture and pointer springs survive.
+  for(const [el,q] of active){
+   if(el.dataset.optics==='webgl2')el.dataset.optics='adjusting'
+   q.domCache.dirty=q.view.dirty=q.view.repaint=true
+  }
+  for(const m of [switches,ranges])for(const q of m.values())q.view.dirty=q.view.repaint=true
+  if(document.hidden||!active.size)return
+  reassemble(true)
+ }
+ function reassemble(palette){
+  if(restoring)cancelAnimationFrame(restoring.raf)
   // One visible optical group per frame, interruptible by the next pointer.
-  // Preserve the frozen canvases until their full-resolution update; never
-  // reduce sampling, remove a lens or alter a user-chosen material.
+  // Keep the frozen canvases until their turn; leave live DOM text alone.
   const batch=restoring={ready:new Set(),raf:0,groups:null}
+  if(palette)for(const m of [tracks,switches,ranges])for(const q of m.values())batch.ready.add(q.view)
   const advance=()=>{
    if(batch!==restoring)return
    if(document.hidden||reduced()){restoring=null;return}
    if(armed||deckHeld){batch.raf=requestAnimationFrame(advance);return}
    if(!batch.groups){
-    const cards=[],head=[],dock=[],controls=[],others=[]
+    const cards=[],head=[],dock=[],controls=[],others=[],front=[]
     for(const [el,q] of active){
      if(!el.isConnected||!onscreen.get(q.view)?.())continue
      const k=el.dataset.lens
-     if(k==='card'||k==='sheet')cards.push([q.view])
+     if(palette&&q.inStudio)front.push(q.view)
+     else if(k==='card'||k==='sheet')cards.push([q.view])
      else if(k==='mast')head.push(q.view)
      else if(k==='dock')dock.push(q.view)
      else if(el.closest('.task-ribbon'))controls.push(q.view)
      else others.push([q.view])
     }
-    batch.groups=[...cards,head,controls,dock,...others].filter(g=>g.length)
+    const panels=[]
+    if(front.length&&typeof plateBudget==='function'&&plateBudget()<180000){
+     // A tray full of previews should not monopolise the first input frame.
+     panels.push(front.splice(0,1))
+     while(front.length)panels.push(front.splice(0,2))
+    }else if(front.length)panels.push(front)
+    batch.groups=[...panels,...cards,head,controls,dock,...others].filter(g=>g.length)
    }
    const group=batch.groups.shift()
    if(group){
@@ -222,9 +331,19 @@ const Glass=(()=>{
  // The original Engine handles projection, frost, press lighting and refraction.
  // Scale only the texture, never text or hit targets. A very long history is
  // bounded both by pixel count and maximum texture side before any allocation.
- function textureScale(w,h,dpr){
+ function textureScale(w,h,dpr,budget=180000){
   const pixel=Math.min(2,Math.max(1,dpr||1))
-  return Math.min(1,1.05/pixel,Math.sqrt(180000/(w*h))/pixel,3072/(pixel*Math.max(w,h)))
+  return Math.min(1,1.05/pixel,Math.sqrt(budget/(w*h))/pixel,3072/(pixel*Math.max(w,h)))
+ }
+ // Time the actual lens → copied bitmap interval, not network, idle gaps,
+ // dropped rAFs or unrelated input. Two consecutive long, large paints cap
+ // only soft plate textures for this page. Small optics, type, the artwork,
+ // CSS geometry and the user's choice of material stay at native detail.
+ let longPlates=0
+ function plateBudget(){return longPlates>=2?76800:180000}
+ function recordPlate(area,ms){
+  if(longPlates>=2||area<64000||!(ms>0&&ms<1000))return
+  longPlates=ms>56?longPlates+1:0
  }
  function plateProfile({tile,focus,dialog,press,hover,dark,clarity,mode}){
   const space=mode==='starry',clarityGain=space?1.17:1
@@ -263,13 +382,28 @@ const Glass=(()=>{
  // One observer for list cards, including the virtual drawer, filtered rows
  // and secondary views. Don't allocate 2D surfaces for a hidden rail.
  const observed=new Set(),seen=new WeakSet()
+ // While a native list is moving, its DOM, selection and click targets
+ // stay live. Do not upload textures for rows that leave in the next frame.
+ let movingList=null
+ const deferredTiles=new Set()
+ function parkTile(el){
+  if(!movingList?.contains(el))return false
+  deferredTiles.add(el);return true
+ }
+ function changeList(next){
+  if(next===movingList)return
+  movingList=next
+  if(!deferredTiles.size)return
+  const saved=[...deferredTiles];deferredTiles.clear()
+  for(const el of saved)if(el.isConnected&&seen.has(el)&&!active.has(el)&&observed.has(el))queuePlate(el)
+ }
  const plateIO=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
   for(const e of entries){
    const el=e.target
    if(!observed.has(el)||!el.isConnected)continue
    // Keep frozen pixels attached while a slide is still reversible.
    if(!e.isIntersecting){
-    seen.delete(el)
+    seen.delete(el);deferredTiles.delete(el)
     if(!armed&&!deckHeld)detach(el)
     continue
    }
@@ -279,7 +413,7 @@ const Glass=(()=>{
  }):null
  const queued=new Set()
  function queuePlate(el){
-  if(queued.has(el))return
+  if(queued.has(el)||parkTile(el))return
   queued.add(el);mountQueue.push({type:'plate',el})
   if(!mountRaf&&!deckHeld&&!armed)mountRaf=requestAnimationFrame(flushMountQueue)
  }
@@ -295,7 +429,7 @@ const Glass=(()=>{
  function forgetPlates(all=false){
   for(const el of observed){
    if(!all&&el.isConnected&&el.hasAttribute('data-lens'))continue
-   plateIO.unobserve(el);seen.delete(el);observed.delete(el)
+   plateIO.unobserve(el);seen.delete(el);observed.delete(el);deferredTiles.delete(el)
   }
  }
  function mount(el){
@@ -319,7 +453,7 @@ const Glass=(()=>{
    const swell=!isBigSurface&&!isTrace&&!isSlide&&!isPlate
    const isDialog=!!el.closest('dialog')
    const point={x:el.clientWidth/2,y:el.clientHeight/2}
-   let keyboard=false,alive=false,arrival
+   let keyboard=false,alive=false,arrival,plateStart=0
    const canPull=(isBtn||isAction||isOrb||isDock||isMast||isTile||isFocusTile)&&!el.hasAttribute('data-no-pull')
    const inStudio=!!el.closest('#studioDrawer')
    const inCard=!inStudio&&(isBtn||isAction)&&!!el.closest('#hero,.sheet')
@@ -364,6 +498,9 @@ const Glass=(()=>{
        }
       }
      }
+     // The stationary outer drawer has no physics of its own. Keep the
+     // cached refracted plate while its swatches and knobs are moving.
+     if(isStudio){view.dormant=true;return false}
      if(isPlate){
       // Resting glass doesn't join global cursor-only relighting. A dirty
       // texture or input reopens the view; one exact settled frame is drawn.
@@ -416,7 +553,9 @@ const Glass=(()=>{
      return moving
     },
     drawn:()=>{
-     if(!el.isConnected)return
+     if(!el.isConnected||canvas.parentNode!==el)return
+     if(plateStart&&!document.hidden)recordPlate(canvas.width*canvas.height,performance.now()-plateStart)
+     plateStart=0
      if(el.dataset.optics!=='webgl2'){
       el.dataset.optics='webgl2'
       if(isPlate&&!restoring&&!deckHeld&&!armed&&!reduced()&&canvas.animate){
@@ -481,7 +620,7 @@ const Glass=(()=>{
      const skipFn=shouldSkip(el,liveKind,view)
 
      const paintBackdrop=(b)=>{
-      const ambVer=typeof Ambient!=='undefined'&&Ambient.version?Ambient.version():0
+      const ambVer=!inStudio&&typeof Ambient!=='undefined'&&Ambient.version?Ambient.version():0
       const target=b.canvas
       const nowMs=performance.now()
       const scrolling=nowMs<scrollLockUntil
@@ -587,7 +726,8 @@ const Glass=(()=>{
       // original inward normal, a deeper rounded field and no RGB separation.
       const tkTile=plateTile||plateFocus
       const profile=plateProfile({tile:tkTile,focus:plateFocus,dialog:isDialog,press:pc,hover:GL.clamp((growX.x+growY.x)/2),dark:tk.dark,clarity:cl,mode:physicsMode})
-      const quality=plateStudio?1:textureScale(cw,ch,window.devicePixelRatio)
+      if(isBigSurface&&longPlates<2)plateStart=performance.now()
+      const quality=textureScale(cw,ch,window.devicePixelRatio,plateBudget())
       const scaleBack=quality===1?'':'scale('+(1/quality).toFixed(7)+')'
       if(canvas.style.transform!==scaleBack){
        canvas.style.transformOrigin='0 0'
@@ -600,7 +740,7 @@ const Glass=(()=>{
       const frost=plateStudio?Math.max(.76,Math.min(.90,baseFrost)):Math.max(profile.frostFloor,Math.min(.86,baseFrost*cl.frostMul*profile.relax))
       const baseBlur=plateStudio?4.8:plateCard?2.3:plateSheet?2:1.45
       const blur=Math.max(.75,baseBlur*cl.blurMul*quality)
-      const bezDepth=plateStudio?Math.min(24,shortSide*.34):0
+      const bezDepth=plateStudio?Math.min(24,shortSide*.34)*quality:0
       const baseTint=plateStudio?tk.tintStudio:plateCard?tk.tintCard:plateFocus?tk.tintFocus:plateSheet?tk.tintSheet:tk.tintTile
       const color=tintedColor(baseTint,el.dataset.tint,tk.dark)
       return {
@@ -706,7 +846,8 @@ const Glass=(()=>{
      const bevel=isPillShape?rawBevel:Math.min(rawBevel,(radius/Math.max(unit,1e-3))*1.2)
      const isFloating=isDock||isMast
      const baseF=isFloating?tk.floatingFrost:isPill?tk.pillFrost:isOrb?.10:tk.clearFrost
-     const color=el.dataset.tint?tintedColor(tk.tintClear,el.dataset.tint,tk.dark):tk.tintClear
+     // A resting segmented selection still needs to read on a near-black backdrop.
+     const color=el.dataset.tint?tintedColor(tk.tintClear,el.dataset.tint,tk.dark):isPill&&tk.dark?tk.tintFocus:tk.tintClear
      return {
       left:-padX-el.clientLeft,top:-padTop-el.clientTop,width:cw,height:ch,room:pullRoom,
       unit,cx:padX+w/2,cy:padTop+h/2,
@@ -747,8 +888,8 @@ const Glass=(()=>{
     if(isPlate){alive=true;view.dormant=false}
     mark(false)
    }
-   const onEnter=e=>{if(e.pointerType!=='mouse'||isDisabled())return;hovered=true;activate()}
-   const onLeave=()=>{pressed=false;hovered=false;activate()}
+   const onEnter=e=>{if(isBigSurface||e.pointerType!=='mouse'||isDisabled())return;hovered=true;activate()}
+   const onLeave=()=>{if(!hovered&&!pressed)return;pressed=false;hovered=false;activate()}
    const onDown=e=>{
     if(isDisabled()||e.button!==0)return
     if(isPlate){
@@ -793,7 +934,7 @@ const Glass=(()=>{
    const resize=new ResizeObserver(()=>{cachedCssR=-1;mark(true)});resize.observe(el)
    const io=!observed.has(el)&&typeof IntersectionObserver==='function'?new IntersectionObserver(([e])=>{view.visible=e.isIntersecting;if(view.visible)mark(true)}):null
    if(io&&(isPlate||restoring))view.visible=false
-   io?.observe(el);active.set(el,{view,resize,io,domCache,kind,cleanup,triggerPulse,isPlate});addOptic(view);mark(true)
+   io?.observe(el);active.set(el,{view,resize,io,domCache,kind,cleanup,triggerPulse,isPlate,inStudio});addOptic(view);mark(true)
   }catch{detach(el);el.dataset.optics='flat';updateBadge()}
  }
 
@@ -1167,7 +1308,7 @@ const Glass=(()=>{
    const item=mountQueue.shift()
    if(item?.type==='plate')queued.delete(item.el)
    if(!item||!item.el.isConnected)continue
-   if(item.type==='plate'&&seen.has(item.el)&&!active.has(item.el)){mount(item.el);count++;continue}
+   if(item.type==='plate'&&seen.has(item.el)&&!active.has(item.el)&&!parkTile(item.el)){mount(item.el);count++;continue}
    if(item.type==='lens'){if(!active.has(item.el)){mount(item.el);count++}}
    else if(item.type==='track'){if(!tracks.has(item.el)){mountTrack(item.el);count++}}
    else if(item.type==='switch'){if(!switches.has(item.el)){mountSwitch(item.el);count++}}
@@ -1179,27 +1320,35 @@ const Glass=(()=>{
  function sync(immediate=false,landing=false){
   if(mountRaf){cancelAnimationFrame(mountRaf);mountRaf=0}
   mountQueue.length=0;queued.clear();forgetPlates(reduced())
+  // Reopening a panel or replacing its content can preserve the host
+  // while removing the source canvas. The previous view owns that exact
+  // node, not just the element; retire it before mounting the replacement.
+  const skip=reduced()
+  const stale=(el,q)=>!el.isConnected||skip||q.view.canvas.parentNode!==el||el.clientWidth<2
   for(const [el,q] of active){
-   if(!el.isConnected||reduced()||!el.hasAttribute('data-lens')||el.clientWidth<2){detach(el);continue}
+   if(!el.hasAttribute('data-lens')||stale(el,q)){detach(el);continue}
    if(q.kind!==el.dataset.lens){q.kind=el.dataset.lens;q.view.dirty=true;q.view.repaint=true}
   }
-  for(const el of tracks.keys())if(!el.isConnected||reduced()||el.clientWidth<2)detachTrack(el)
-  for(const el of switches.keys())if(!el.isConnected||reduced()||el.clientWidth<2)detachSwitch(el)
-  for(const el of ranges.keys())if(!el.isConnected||reduced()||el.clientWidth<2)detachRange(el)
+  for(const [el,q] of tracks)if(stale(el,q))detachTrack(el)
+  for(const [el,q] of switches)if(stale(el,q))detachSwitch(el)
+  for(const [el,q] of ranges)if(stale(el,q))detachRange(el)
   updateBadge()
   if(reduced()||document.hidden)return
   const eager=!!immediate
   const high=[],rest=[]
-  for(const el of document.querySelectorAll('[data-lens]')){
+  // The drawer keeps form state in place between tabs. Hidden specimens
+  // must not enter either the eager optical pass or the deferred queue.
+  const rule=document.body?.classList?.contains?.('studio-open')?':not([data-st-page][hidden] *, .st-studies[hidden] *, details[data-st-drop]:not([open]) *, .st-bg-pane[hidden] *, .st-bg-common[hidden] *)':''
+  for(const el of document.querySelectorAll('[data-lens]'+rule)){
    if(active.has(el))continue
    const k=el.dataset.lens
    if((k==='tile'||k==='tile-focus'||k==='sheet')&&watchPlate(el))continue
    if(eager||k==='mast'||k==='dock'||k==='card'||k==='studio'||k==='orb'||k==='pill'||landing&&k==='sheet')high.push({type:'lens',el})
    else rest.push({type:'lens',el})
   }
-  for(const el of document.querySelectorAll('[data-lens-track]'))if(!tracks.has(el))high.push({type:'track',el})
-  for(const el of document.querySelectorAll('[data-glass-switch]'))if(!switches.has(el))rest.push({type:'switch',el})
-  for(const el of document.querySelectorAll('[data-glass-range]'))if(!ranges.has(el))rest.push({type:'range',el})
+  for(const el of document.querySelectorAll('[data-lens-track]'+rule))if(!tracks.has(el))high.push({type:'track',el})
+  for(const el of document.querySelectorAll('[data-glass-switch]'+rule))if(!switches.has(el))rest.push({type:'switch',el})
+  for(const el of document.querySelectorAll('[data-glass-range]'+rule))if(!ranges.has(el))rest.push({type:'range',el})
   for(const item of high){
    if(item.type==='lens')mount(item.el)
    else if(item.type==='track')mountTrack(item.el)
@@ -1219,8 +1368,9 @@ const Glass=(()=>{
    webgl.wake()
   }
  }
- const modalOpen=()=>!!(document.getElementById?.('popup')?.open||document.getElementById?.('markDialog')?.open)
+ const modalOpen=()=>!!(mainSheet?.open||markSheet?.open)
  function repaintLive(){
+  if(deferArt())return
   if(reduced()||document.hidden||!webgl||!active.size||modalOpen())return
   if(typeof Deck!=='undefined'&&Deck.busy())return
   if(performance.now()<scrollLockUntil)return
@@ -1229,6 +1379,7 @@ const Glass=(()=>{
    // Idle ambient motion refreshes only lightweight floating chrome; heavy
    // reading plates retain their cached optical texture until scroll end,
    // interaction or a scene change.
+   if(q.inStudio)continue
    if(!q.isPlate&&q.view.visible){q.view.repaint=true;touched=true}
   }
   for(const s of switches.values())if(s.view.visible){s.view.repaint=true;touched=true}
@@ -1247,20 +1398,17 @@ const Glass=(()=>{
   }catch{stop?.();stop=null}
  }
  let settledScroll,ribbonRaf=0
- function stopAll(){clearTimeout(settledScroll);stop?.();stop=null;if(cancel)cancelAnimationFrame(cancel);cancel=0;if(ribbonRaf)cancelAnimationFrame(ribbonRaf);ribbonRaf=0}
- function discardMaterials(){
-  if(restoring)cancelAnimationFrame(restoring.raf)
-  forgetPlates(true);queued.clear()
-  restoring=null;interrupted=false
-  stopAll()
-  for(const el of active.keys())detach(el)
-  for(const el of tracks.keys())detachTrack(el)
-  for(const el of switches.keys())detachSwitch(el)
-  for(const el of ranges.keys())detachRange(el)
- }
+ function stopAll(){
+  if(stopTuning()){
+   for(const q of active.values())q.view.repaint=true
+   if(!document.hidden&&!reduced())webgl?.wake()
+  }
+  movingList=null;deferredTiles.clear()
+  clearTimeout(settledScroll);stop?.();stop=null;if(cancel)cancelAnimationFrame(cancel);cancel=0;if(ribbonRaf)cancelAnimationFrame(ribbonRaf);ribbonRaf=0}
  function set(v){muted=!!v;document.documentElement.dataset.motion=reduced()?'off':'on';if(reduced())stopAll();sync();if(typeof Ambient!=='undefined')Ambient.draw()}
  mq.addEventListener?.('change',()=>set(muted))
  highContrast.addEventListener?.('change',()=>set(muted))
+ window.addEventListener('pointermove',followMouse,{passive:true})
  window.addEventListener('pagehide',stopAll)
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAll();else sync()})
  const onAnyScroll=e=>{
@@ -1268,7 +1416,10 @@ const Glass=(()=>{
   // momentum settles rather than walking document.body on every scroll frame.
   const rail=e.target
   clearTimeout(settledScroll)
-  if(!deckHeld&&!armed&&!reduced()&&!document.hidden)settledScroll=setTimeout(()=>{
+  const ready=!deckHeld&&!armed&&!reduced()&&!document.hidden
+  changeList(ready&&rail?.matches?.('#mapList, .ledger, #tasks')?rail:null)
+  if(ready)settledScroll=setTimeout(()=>{
+   changeList(null)
    if(deckHeld||armed||reduced()||document.hidden||!webgl)return
    let changed=false
    for(const [el,q] of active){
@@ -1282,7 +1433,7 @@ const Glass=(()=>{
    for(const [el,s] of switches)if(s.view.visible&&(rail===document||rail?.contains?.(el))){s.view.dirty=true;s.view.repaint=true;changed=true}
    for(const [el,rg] of ranges)if(rg.view.visible&&(rail===document||rail?.contains?.(el))){rg.view.dirty=true;rg.view.repaint=true;changed=true}
    if(changed)webgl.wake()
-  },160)
+  },movingList?114:160)
   if(rail?.classList?.contains('task-ribbon')){
    if(!deckHeld&&!reduced()&&!document.hidden&&webgl&&!ribbonRaf){
     ribbonRaf=requestAnimationFrame(()=>{
@@ -1304,10 +1455,11 @@ const Glass=(()=>{
   if(a){a.triggerPulse?.(hold);webgl?.light(a.view,{press:true,brief:true})}
  }
  return {
-  sync,pulse,nod,reduced,set,holdDeck,armDeck,reassembling:()=>!!restoring,stopAll,discardMaterials,repaintLive,applyPhysics,
+  sync,pulse,nod,reduced,set,tune,settleTune,holdDeck,armDeck,reassembling:()=>!!restoring,stopAll,retint,showWall,repaintLive,applyPhysics,
   mark:el=>{const q=active.get(el);if(q&&!document.hidden){q.domCache.dirty=true;q.view.dirty=true;q.view.repaint=true;webgl?.wake()}},
   light:el=>{const q=active.get(el);if(q)webgl?.light(q.view,{brief:true,press:true})},
   refresh:()=>{
+   if(deferArt())return
    refreshGen++
    for(const q of active.values()){q.domCache.dirty=true;q.view.dirty=true;q.view.repaint=true}
    for(const s of switches.values()){s.view.dirty=true;s.view.repaint=true}

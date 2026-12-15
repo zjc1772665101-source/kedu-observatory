@@ -5,6 +5,21 @@
  *       delayed spring viscous tail bridge with neck pinch, wall-impact squash on spring-back & shimmer label
  *     * GlassSwitch toggles ([data-glass-switch]) & All-Surface Liquid Glass message bubbles/banners/sheets.
  * - Surgical DOM updates never interrupt active drafting or slide gestures. */
+// Coordinator receives UTF-8, not a UTF-16 character count. A typical
+// short message cannot exceed the budget, even at three bytes per unit.
+const originalIssue=raw=>raw.length>2666&&(raw.length>8000||new TextEncoder().encode(raw).length>8000)?'原话太长，请分开发送。':''
+// An auto-growing textarea may settle a frame after a paste. Reveal only
+// its own last line, never the surrounding page or an edited middle line.
+function followDraftTail(el,old,e){
+ if(!el?.isConnected||e.isComposing||!el.value||
+    (e.inputType!=='insertFromPaste'&&el.value.length<old.length+24))return
+ const at=el.value.length
+ if(el.selectionStart!==at||el.selectionEnd!==at)return
+ requestAnimationFrame(()=>{
+  if(el.isConnected&&el===document.activeElement&&el.selectionStart===at&&el.selectionEnd===at&&el.value.length===at)
+   el.scrollTop=el.scrollHeight
+ })
+}
 const Collab=(()=>{
  const INTERVALS=[5,15,30,60,120]
  const QUICK_PROMPTS=[
@@ -16,15 +31,17 @@ const Collab=(()=>{
  const store={
   daily:null,stops:null,nativeBusy:new Set(),nativeIssues:new Map(),nativeDrafts:new Map(),
   truncated:false,serverReady:null,relayReady:false,inboxReady:false,error:'',messages:[],policies:new Map(),routes:new Map(),
-  chatItems:new Map(),chatRaw:new Map(),chatPendingKeys:new Map(),
-  drafts:new Map(),kind:new Map(),sending:new Map(),pendingKeys:new Map(),inputVersion:new Map(),
+  chatItems:new Map(),chatRaw:new Map(),chatReads:new Map(),chatPendingKeys:new Map(),
+  drafts:new Map(),draftOrigins:new Map(),carets:new Map(),kind:new Map(),sending:new Map(),pendingKeys:new Map(),inputVersion:new Map(),
   policyDrafts:new Map(),saving:new Set(),issues:new Map(),policyIssues:new Map()
  }
  let sandboxSeeded=false,slideCtrl=null,epoch=0,readSeq=0,revision=0,routeTimer=0,fastPollTimer=0,fastPollLeft=0,reading=false,lastRead='',lastLink=''
  const RECENT_VISIBLE=4
  const luoChatOn=()=>state.mode==='live'&&document.documentElement?.dataset?.luoChat==='on'
  const chatKey=t=>t?t.id+':'+(t.attempt||0):''
+ const belongs=(el,t)=>!el.dataset?.composerFrame||el.dataset.composerFrame===chatKey(t)
  const chatItemsFor=t=>t?(store.chatItems.get(chatKey(t))||[]):[]
+ const entryCount=t=>messagesFor(t.id).length+chatItemsFor(t).length
  const hasPendingReply=t=>{
   if(!t)return false
   if(messagesFor(t.id).some(m=>m.direction==='owner_to_agent'&&m.kind!=='directive'&&['queued','claimed','acknowledged','delivered'].includes(m.status)))return true
@@ -41,7 +58,7 @@ const Collab=(()=>{
    const cur=all().find(x=>x.id===taskId)
    if(epoch!==session||state.mode!=='live'||state.pause||document.hidden||state.view!=='collab'||state.selected!==taskId||fastPollLeft<=0||!hasPendingReply(cur)){fastPollLeft=0;return}
    fastPollLeft--
-   Promise.allSettled([syncLive(),syncTaskChat(cur)]).finally(()=>{
+   Promise.allSettled([syncLive(false,false),syncTaskChat(cur)]).finally(()=>{
     const after=all().find(x=>x.id===taskId)
     if(epoch!==session||fastPollLeft<=0||state.view!=='collab'||state.selected!==taskId)return
     if(hasPendingReply(after))fastPollTimer=setTimeout(step,2500)
@@ -53,8 +70,16 @@ const Collab=(()=>{
  const isSandbox=()=>state.mode==='sample'
  const current=id=>state.selected===id
  const ended=t=>terminal.has(t.phase)||!!state.pending&&!state.pending.tasks.some(n=>n.id===t.id&&!terminal.has(n.phase))
+ // A new attempt may arrive while a reader is still editing. Keep draft
+ // and selection editable, but do not dispatch against an obsolete thread.
+ const retryAhead=t=>!!state.pending?.tasks?.some(n=>n.id===t.id&&n.attempt>t.attempt)
  const allowed=t=>!!t&&!ended(t)&&(isSandbox()||state.mode==='live'&&state.link==='ok'&&store.serverReady===true&&!store.error)
- const sending=id=>store.sending.get(id)==='pending'
+ // One lock per task. Only the control that initiated a send owns
+ // its pending indicator: a quick query must not look like a sent draft.
+ const sending=id=>{const job=store.sending.get(id);return !!job&&job!=='success'}
+ const pendingDraft=id=>{const job=store.sending.get(id);return job?.draft&&job.version===store.inputVersion.get(id)}
+ const draftState=(id,off)=>pendingDraft(id)?'pending':store.sending.get(id)==='success'?'success':off?'rest':'idle'
+ const quickLabel=id=>store.sending.get(id)?.quick>=0?'发送中…':isSandbox()?'模拟发送':'一键发送'
  function clear(){
   epoch++;readSeq++;revision++;lastRead='';reading=false;clearTimeout(routeTimer);stopFastPoll();stopSlideSim()
   for(const value of Object.values(store))if(value instanceof Map||value instanceof Set)value.clear()
@@ -122,9 +147,9 @@ const Collab=(()=>{
   return (policyActive(t)&&validTime(p.nextDueAt)?'计划核查：'+short(p.nextDueAt)+' · ':'')+count
  }
  function banner(t){
-  if(isSandbox())return ['本机沙盒','消息与回执均为模拟，不连接真实代理，也不在后台巡检。']
-  if(state.mode==='file')return ['静态快照','本地文件仅供查看，不读取或写入线上消息。']
-  if(ended(t))return ['只读','任务已结束或移出当前列表，不能再提交新消息或策略。']
+  if(isSandbox())return ['本机沙盒','模拟消息与回执，不连接后台。']
+  if(state.mode==='file')return ['静态快照','仅显示文件中的记录。']
+  if(ended(t))return ['只读','任务已结束或已移出列表。']
   if(store.error)return ['协作同步失败',store.error+'。仅显示上次记录，草稿保留在本页。']
   if(state.link!=='ok')return ['只读','任务状态未能核实，请先刷新任务。']
   if(store.serverReady===null)return ['正在核实','读取协作权限和最近消息…']
@@ -185,18 +210,33 @@ const Collab=(()=>{
   }finally{clearTimeout(timer)}
  }
  async function syncTaskChat(t){
-  if(!luoChatOn()||!t||!state.data)return
+  // Dragging prepares both neighbours. Never contact a thread until selected.
+  if(!luoChatOn()||!t||!state.data||!current(t.id))return
   const session=epoch,key=chatKey(t),attempt=t.attempt||0
+  if(store.chatReads.has(key))return
+  const token={}
+  store.chatReads.set(key,token)
   try{
    const raw=await chatRequest('read',{thread:t.id,attempt})
-   if(epoch!==session||store.chatRaw.get(key)===raw)return
+   if(epoch!==session||store.chatReads.get(key)!==token||store.chatRaw.get(key)===raw)return
    const q=JSON.parse(raw)
    if(q?.thread!==t.id||q?.attempt!==attempt||!Array.isArray(q.items))return
+   // Historical reads can omit the disabled-outbox receipt attached at send time.
+   // Preserve that negative result for this id only, never infer a notification.
+   const receipts=new Map(chatItemsFor(t).filter(x=>['disabled','inactive'].includes(x.wake?.status)).map(x=>[x.id,x.wake]))
+   if(receipts.size)for(const x of q.items)if(!x.wake&&!x.luo&&receipts.has(x.id))x.wake=receipts.get(x.id)
    store.chatRaw.set(key,raw);store.chatItems.set(key,q.items)
    if(current(t.id))refreshPanel()
-  }catch{}
+  }catch{}finally{
+   if(store.chatReads.get(key)===token)store.chatReads.delete(key)
+  }
  }
- async function syncLive(force=false){
+ function resume(t){
+  if(!current(t.id))return
+  refreshPanel()
+  if(!store.chatRaw.has(chatKey(t)))syncTaskChat(t)
+ }
+ async function syncLive(force=false,withChat=true){
   if(state.mode!=='live'||!state.data||reading&&!force)return
   const id=++readSeq,base=revision;reading=true
   let changed=true
@@ -216,7 +256,7 @@ const Collab=(()=>{
    if(readSeq!==id||base!==revision)return
    store.error=failure(e);store.relayReady=false;store.inboxReady=false;store.routes.clear()
   }finally{
-   if(readSeq===id){reading=false;if(changed)refreshPanel();if(luoChatOn()&&task())syncTaskChat(task())}
+   if(readSeq===id){reading=false;if(changed)refreshPanel();if(withChat&&luoChatOn()&&task())syncTaskChat(task())}
   }
  }
  function statusLabel(m){
@@ -261,7 +301,7 @@ const Collab=(()=>{
  function renderEntry(t,item){return item.kind==='chat'?chatGroupMarkup(item.x):bubble(t,item.m)}
  function streamMarkup(t,olderOpen=false){
   const items=orderedEntries(t)
-  if(!items.length)return empty('MessagesSquare','暂无协作记录',allowed(t)?'点上方快捷按钮即可一键追问，或写下想核实的事。':'当前没有可显示的消息。')
+  if(!items.length)return '<div class="msg-quiet">暂无协作记录</div>' 
   const recent=items.slice(0,RECENT_VISIBLE),older=items.slice(RECENT_VISIBLE)
   return recent.map(item=>renderEntry(t,item)).join('')+(older.length?'<details class="msg-older"'+(olderOpen?' open':'')+'><summary>查看更早 '+older.length+' 条记录</summary><div class="msg-older-list">'+older.map(item=>renderEntry(t,item)).join('')+'</div></details>':'')
  }
@@ -280,6 +320,14 @@ const Collab=(()=>{
  }
  const everydayTime=x=>Number.isSafeInteger(x)&&x>0?when(new Date(x*1000).toISOString(),true):'暂无'
  const dailyKey=x=>[x.id,x.attempt,x.generation].join(':')
+ // Wheel scrolling must not change a pending frequency. Keep the native
+ // text caret and numeric keypad; only explicit keys step by one second.
+ const secondsValue=raw=>{
+  const digits=String(raw??'').trim()
+  return /^[0-9０-９]+$/.test(digits)?Number(digits.normalize('NFKC')):NaN
+ }
+ const secondsBox=(key,value,lock)=>'<label for="nativeSeconds">每</label><input aria-label="核查间隔，单位秒" id="nativeSeconds" type="text" inputmode="numeric" pattern="[0-9０-９]*" enterkeyhint="done" autocomplete="off" aria-keyshortcuts="ArrowUp ArrowDown Enter" data-watch-frame="'+esc(key)+'" value="'+esc(value)+'"'+disabled(lock)+'><span>秒</span>'
+ const frameOwns=(el,x)=>x&&(!el.dataset?.watchFrame||el.dataset.watchFrame===dailyKey(x))
  const dailyStates={blocked:'阻塞中 · 已停查',awaiting:'待核实 · 等待首次回报',scheduled:'已安排',checking:'已领取 · 待核实',paused:'核查已暂停',unconfirmed:'同步待核实',
   expired:'授权到期',revoked:'授权已撤销',result:'已交结果 · 待验收',ended:'已不在核查范围',window_end:'本轮即将到期'}
  const dailyReport={accepted:'已接单',progress:'有新进展',blocked:'遇到阻塞',confirmed_unchanged:'确认无变化',result:'已提交结果'}
@@ -319,7 +367,12 @@ const Collab=(()=>{
   if(closing&&(closing.uncertain||closing.sealed))return stopTitle(closing)
   if(!x&&sourceOnly(t))return policyFor(t.id).enabled?'原规则 · '+policyLabel(t):'待核实 · 仅有来源记录'
   if(!x)return store.daily?.unavailable?'待核实 · 未读到后台状态':policyLabel(t)
-  return receiptLabel(t)+(x.state==='scheduled'?' · 每 '+x.period+' 秒':'')
+  const label=receiptLabel(t)
+  if(x.state!=='scheduled')return label
+  const cadence='每 '+x.period+' 秒'
+  // Drop only a positive label that the selected card already shows.
+  if(label&&dailyReport[x.kind]===label&&typeof phaseStatus==='function'&&phaseStatus(t).label===label)return cadence
+  return label+' · '+cadence
  }
  // No report, an old generation, a claim without a report, or a pause is not proof of running.
  function signal(t){
@@ -350,6 +403,16 @@ const Collab=(()=>{
    if(n.className==='tag '+tone&&n.textContent===label)continue
    n.className='tag '+tone
    n.innerHTML=icon(phaseGlyph[tone],15)+esc(label)
+  }
+  for(const n of $$('[data-ribbon-signal]')){
+   const t=byId.get(n.dataset.ribbonSignal)
+   if(!t)continue
+   const {tone,label}=phaseStatus(t),name=t.title+'，'+label
+   if(n.dataset.statusTone!==tone){
+    n.classList.replace('p-'+n.dataset.statusTone,'p-'+tone)
+    n.dataset.statusTone=tone
+   }
+   if(n.getAttribute('aria-label')!==name)n.setAttribute('aria-label',name)
   }
   for(const n of $$('[data-live-times]')){
    const t=byId.get(n.dataset.liveTimes)
@@ -424,11 +487,15 @@ const Collab=(()=>{
     status('native','订阅暂停 · 洛核对')+status('engine','调度关停与排空')+status('relay','信箱关闭与清空')+
     (sealed?row('全部核实',everydayTime(x.sealedAt)):'')+'</dl></details></section>'
  }
- function dailyMarkup(t){
+ function dailyMarkup(t,frame={}){
   const z=store.stops
   const unknown=t&&z&&state.mode==='live'&&z.stream===state.data?.stream&&z.revision===state.data.revision&&
      Array.isArray(z.unknown)&&z.unknown.some(v=>v.id===t.id&&v.attempt===t.attempt)&&!dailyItem(t)
-  return dailyPanel(t)+(unknown?'<p role="status" data-next-unknown>未确认是否继续。旧记录没有可核对的偏好，不会自动恢复核查。</p>':'')+stopMarkup(t)
+  const editor=dailyPanel(t,frame)
+  const after=(unknown?'<p role="status" data-next-unknown>未确认是否继续。旧记录没有可核对的偏好，不会自动恢复核查。</p>':'')+stopMarkup(t)
+  if(!frame.head)return editor+after
+  frame.log+=after
+  return '<div data-watch-readout>'+frame.head+'</div>'+editor+'<div data-watch-log>'+frame.log+'</div>'
  }
  // One independent, deliberate, terminal action. Keep it separate from the
  // reversible cadence switch, the executor's actual task and the three stop receipts.
@@ -501,7 +568,7 @@ const Collab=(()=>{
   }
  }
 
- function dailyPanel(t){
+ function dailyPanel(t,frame){
   const x=dailyItem(t)
   if(!x&&sourceOnly(t))return '<p class="source-wait" data-source-wait role="status"><strong>执行待核实</strong><span>已收录任务，未收到执行者回报。下方规则仅用于向协调方发起问询。</span></p>'
   if(!x)return store.daily?.unavailable?'<p role="status">暂时无法核实后台状态</p>':''
@@ -512,18 +579,26 @@ const Collab=(()=>{
   const controls=[60,120,300,600].map(n=>button('nativeCadence',n/60+' 分','','int-btn',String(n),'aria-pressed="'+(x.period===n&&!isPaused)+'"'+disabled(lock||n<x.floor))).join('')
   if(x.via==='patrol'){
    const row=(k,v)=>'<div class="daily-row"><dt>'+k+'</dt><dd>'+v+'</dd></div>'
-   const running=x.state==='scheduled'
-   const badge=state.pending?'有新记录':lost?'未刷新':isPaused?'已暂停':running?(x.due*1000<Date.now()-15000?'检查延迟':'每 '+x.period+' 秒'):x.state==='blocked'?'阻塞中 · 已停查':'已停查'
-   return heading('后台核查','', '<span class="count">'+badge+'</span>')+
-    '<dl class="daily-rows">'+row('最新回报',x.reportedAt?esc(dailyReport[x.kind]||'已收到')+' · '+everydayTime(x.reportedAt):'待核实')+
+   const running=x.state==='scheduled',late=running&&x.due&&x.due*1000<Date.now()-15000
+   const badge=state.pending?'有新记录':lost?'未刷新':isPaused?'已暂停':running?(!x.due?'待核实':late?'检查延迟':'每 '+x.period+' 秒'):x.state==='blocked'?'阻塞中 · 已停查':'已停查'
+   const alert=lost||late||running&&!x.due||x.state==='blocked'
+   const progress=x.kind==='progress'&&x.reportedAt>0&&x.reportedAt===x.progressAt
+   frame.head=heading('后台核查','', '<span class="watch-state'+(alert?' caution':'')+'">'+badge+'</span>')+
+    '<dl class="daily-rows">'+
+    (progress?'':row('最新回报',x.reportedAt?esc(dailyReport[x.kind]||'已收到')+' · '+everydayTime(x.reportedAt):'待核实'))+
     row('上次确认进展',everydayTime(x.progressAt))+row('上次检查',everydayTime(x.checkedAt))+
-    (running?row('下次检查',everydayTime(x.due)):'')+'</dl>'+
-    (running||isPaused?'<div class="daily-presets" role="group" aria-label="后台核查周期">'+controls+'</div>'+
-     '<div class="daily-custom"><label for="nativeSeconds">每</label><input aria-label="核查间隔，单位秒" id="nativeSeconds" type="number" step="1" min="60" max="600" value="'+esc(store.nativeDrafts.get(key)??x.period)+'"'+disabled(lock)+'><span>秒</span>'+
-     button('nativeCadence',isPaused?'恢复':'应用','','plain','custom',disabled(lock))+
-     (running?button('nativeCadence','暂停核查','','plain','0',disabled(lock)):'')+'</div>':'')+
-    '<small role="status">'+esc(store.nativeIssues.get(key)||'')+'</small>'+
+    (running?row(late||lost?'原计划检查':'下次检查',everydayTime(x.due)):'')+'</dl>'
+   frame.log='<small role="status">'+esc(store.nativeIssues.get(key)||'')+'</small>'+
     (x.checks?'<details data-stop-detail><summary>检查记录</summary>共 '+x.checks+' 次 · 最近快照 '+x.checkedRevision+'</details>':'')
+   if(!running&&!isPaused)return ''
+   frame.id=[key,x.state,x.edit,x.period,x.floor,lock].join(':')
+   frame.value=String(store.nativeDrafts.get(key)??x.period)
+   const precise=store.nativeDrafts.has(key)||isPaused||![60,120,300,600].includes(x.period)
+   return '<div class="daily-presets" role="group" aria-label="后台核查周期">'+controls+'</div>'+
+    '<div class="precise-watch"><details data-precision'+(precise?' open':'')+'><summary>自定秒数'+icon('ChevronDown',15)+'</summary>'+
+    '<div class="daily-custom">'+secondsBox(key,frame.value,lock)+
+    button('nativeCadence',isPaused?'恢复':'应用','','plain','custom',disabled(lock))+'</div></details>'+
+    (running?button('nativeCadence','暂停核查','','plain','0',disabled(lock)):'')+'</div>'
   }
   const detail=x.via==='delegated'?'委派票回报 · 非平台身份认证':'协调方代证 · 非代理直写'
   const status=x.roomPhase==='cancelled'?'本房间提醒已撤，不代表执行或计费已停。':
@@ -540,7 +615,7 @@ const Collab=(()=>{
    row('下次核查',x.due&&!lost&&x.roomPhase==='acknowledged'?everydayTime(x.due):'未确认')+
    row('授权截止',everydayTime(x.expiry))+'</dl>'+
    (showsCut(x)?cutProof(x,lost):'<div class="daily-presets" role="group" aria-label="后台核查周期">'+controls+'</div>'+
-   '<div class="daily-custom"><label for="nativeSeconds">每</label><input aria-label="核查间隔，单位秒" id="nativeSeconds" type="number" step="1" min="'+x.floor+'" max="600" value="'+esc(store.nativeDrafts.get(key)??x.period)+'"'+disabled(lock)+'><span>秒</span>'+
+   '<div class="daily-custom">'+secondsBox(key,store.nativeDrafts.get(key)??x.period,lock)+
    button('nativeCadence',isPaused?'恢复':'应用','','plain','custom',disabled(lock))+
    (!isPaused?button('nativeCadence','暂停核查','','plain','0',disabled(lock)):'')+'</div>'+
    '<small role="status">'+esc(store.nativeIssues.get(key)||status)+'</small>'+cutControl(t,x,lost))
@@ -549,21 +624,37 @@ const Collab=(()=>{
   const panel=$('#viewPanel [data-native-clock]'),legacy=$('#viewPanel [data-old-policy]')
   if(!panel||!legacy)return
   legacy.hidden=dailyItem(t)?.via==='patrol'
-  const html=dailyMarkup(t),active=!!(dailyItem(t)||stopItem(t))
+  const frame={},html=dailyMarkup(t,frame),active=!!(dailyItem(t)||stopItem(t)||ended(t)||state.mode==='file')
   const a=document.activeElement,wasActive=panel.contains(a)
   if(panel._daily!==html){
    const wasOpen=panel.querySelector('[data-stop-detail]')?.open
-   panel.innerHTML=html;panel._daily=html
+   // Re-focusing a replaced number control cannot restore its caret.
+   // Keep it mounted through delay, check and message updates. Locks,
+   // retries and committed edits still replace the whole schedule.
+   const old=panel._frame,keep=frame.id&&old?.id===frame.id&&panel.querySelector('#nativeSeconds')?.value===frame.value
+   const precision=panel.querySelector('[data-precision]')?.open
+   if(keep){
+    if(old.head!==frame.head)panel.querySelector('[data-watch-readout]').innerHTML=frame.head
+    if(old.log!==frame.log)panel.querySelector('[data-watch-log]').innerHTML=frame.log
+   }else{
+    panel.innerHTML=html
+    if(precision&&panel.querySelector('[data-precision]'))panel.querySelector('[data-precision]').open=true
+   }
+   panel._daily=html;panel._frame=frame
    if(wasOpen&&panel.querySelector('[data-stop-detail]'))panel.querySelector('[data-stop-detail]').open=true
-   if(wasActive){
-    const next=a.id==='nativeSeconds'?panel.querySelector('input'):[...panel.querySelectorAll('button')].find(n=>n.dataset.value===a.dataset.value)
+   if(wasActive&&!panel.contains(a)){
+    const next=a.id==='nativeSeconds'?panel.querySelector('input'):
+      a.tagName==='SUMMARY'?panel.querySelector(a.parentElement?.hasAttribute('data-precision')?'[data-precision] summary':'[data-stop-detail] summary'):
+      [...panel.querySelectorAll('button')].find(n=>n.dataset.value===a.dataset.value)
     if(next&&!next.disabled)next.focus({preventScroll:true})
    }
   }
   panel.hidden=!html
   if(legacy.dataset.hasDaily===String(active))return
   legacy.dataset.hasDaily=String(active)
-  legacy.querySelector('summary').hidden=!active
+  const summary=legacy.querySelector('summary')
+  summary.hidden=!active
+  textAt(summary,ended(t)||state.mode==='file'?'查看核查规则':'原协调方规则')
   legacy.open=!active
  }
  async function changeDaily(value){
@@ -572,7 +663,7 @@ const Collab=(()=>{
   if(value==="hold"||value==="allow")return holdChange(value)
   const t=task(),x=dailyItem(t)
   if(!x||dailyBusy(t,x))return
-  const k=dailyKey(x),session=epoch,period=value==='custom'?Number($('#nativeSeconds')?.value):Number(value)
+  const k=dailyKey(x),session=epoch,period=value==='custom'?secondsValue($('#nativeSeconds')?.value):Number(value)
   if(value!=='0'&&(!Number.isInteger(period)||period<x.floor||period>600)){
    store.nativeIssues.set(k,'请输入 '+x.floor+' 到 600 之间的整数秒。');refreshDaily(t);return
   }
@@ -604,13 +695,13 @@ const Collab=(()=>{
    '<div style="margin-top:8px"><label for="policyPrompt"><small>问询文案</small></label><textarea id="policyPrompt" class="policy-prompt" maxlength="220" aria-label="问询文案"'+disabled(off)+'>'+esc(promptText(t.id))+'</textarea></div>'+
    '<div class="policy-foot"><small data-policy-info>'+esc(policyInfo(t))+'</small>'+
    button('policySave',busy?'保存中…':rebind(p)?'重新保存规则':'保存文案','','plain','',''+disabled(off||busy||!rebind(p)&&!store.policyDrafts.has(t.id)))+
-   button('policyPingNow',isSandbox()?'模拟一次核查':'提交一次核查','Play','secondary','','data-lens="btn"'+disabled(off||busy||sending(t.id)))+'</div>'+
+   button('policyPingNow',isSandbox()?'模拟一次核查':'提交一次核查','Play','secondary','','data-lens="btn"'+disabled(off||busy||sending(t.id)||retryAhead(t)))+'</div>'+
    '<p role="status" class="collab-issue" data-policy-issue>'+esc(store.policyIssues.get(t.id)||'')+'</p>'
  }
  function updateTabCount(t){
   const tab=$('.view[data-value="collab"]')
   if(!tab)return
-  const count=messagesFor(t.id).length+chatItemsFor(t).length
+  const count=entryCount(t)
   const label='协作'+(count?'<small>'+count+'</small>':'')+(policyActive(t)?'<i class="dot-unread" aria-label="已配置核查 · 近期有轮询"></i>':'')
   if(tab.dataset.label===label)return
   const lens=tab.querySelector(':scope > canvas[data-glass-skip]')
@@ -619,9 +710,9 @@ const Collab=(()=>{
  }
  const kindFor=id=>store.kind.get(id)||'ask'
  const note=id=>kindFor(id)==='directive'
- const sendLabel=id=>sending(id)?'发送中…':store.sending.get(id)==='success'?'已发送':note(id)?'保存备忘':isSandbox()?'模拟发问':luoChatOn()?'发送原话':'提交问询'
- const sendIcon=id=>sending(id)?'LoaderCircle':store.sending.get(id)==='success'?'Check':'ChevronRight'
- const hint=id=>note(id)?'仅保存备忘，不下发给执行者。':luoChatOn()?'发原话给洛与执行者（支持换行）…':'补充想核实的事…'
+ const sendLabel=id=>pendingDraft(id)?(note(id)?'保存中…':'发送中…'):store.sending.get(id)==='success'?(note(id)?'已保存':'已提交'):note(id)?'保存备忘':isSandbox()?'模拟发问':luoChatOn()?'发送原话':'提交问询'
+ const sendIcon=id=>pendingDraft(id)?'LoaderCircle':store.sending.get(id)==='success'?'Check':'ChevronRight'
+ const hint=id=>note(id)?'记一条备忘…':luoChatOn()?'发原话给洛与执行者…':'补充想核实的事…'
  function textAt(el,value){if(el&&el.textContent!==value)el.textContent=value}
  function setPill(b,on){
   b.setAttribute('aria-pressed',String(on))
@@ -646,19 +737,33 @@ const Collab=(()=>{
   const more=$('#viewPanel [data-action="collabLatest"]')
   if(more)more.hidden=true
   textAt($('#viewPanel [data-history-limit]'),store.truncated?'仅显示最近 500 条记录中的本任务消息。':'')
-  textAt($('#viewPanel .collab-count'),String(items.length))
+  const counter=$('#viewPanel .collab-count')
+  if(counter)counter.hidden=items.length===0
+  textAt(counter,String(items.length))
+ }
+ // A stale report becomes unconfirmed even when successive reads are
+ // byte-identical. Update the small clocks, not the composer or its history.
+ function pulseTime(){
+  if(state.mode!=='live'||(!store.daily&&!store.stops))return
+  const t=task();if(!t)return
+  textAt($('[data-policy-summary]'),dailySummary(t))
+  updateCards()
+  if(state.view==='collab')refreshDaily(t)
  }
  function refreshPanel(){
   lastLink=state.link
+  if(state.modal==='data')syncDataDialog()
   const t=task();if(!t)return
   updateTabCount(t)
   textAt($('[data-policy-summary]'),dailySummary(t));updateCards()
   if(state.view!=='collab')return
   const stream=$('#viewPanel .msg-stream')
   if(!stream)return
+  const grid=$('#viewPanel .collab-grid')
+  if(grid)grid.dataset.readonly=String(state.mode==='file'||ended(t))
   refreshDaily(t);paintStream(t,stream)
-  const id=t.id,off=!allowed(t),busy=store.saving.has(id),p=policyFor(id),block=off||sending(id)
-  const [headline,desc]=banner(t),bannerEl=$('#viewPanel .collab-banner'),online=!!(route(t)||store.inboxReady),showBanner=!online||!!(state.mode==='live'&&(store.error||store.serverReady===false))
+  const id=t.id,off=!allowed(t),busy=store.saving.has(id),p=policyFor(id),block=off||sending(id)||retryAhead(t)
+  const [headline,desc]=banner(t),bannerEl=$('#viewPanel .collab-banner'),online=!!(route(t)||store.inboxReady),showBanner=!online||ended(t)||!!(state.mode==='live'&&(state.link!=='ok'||state.pause||store.error||store.serverReady===false))
   if(bannerEl){
    bannerEl.hidden=!showBanner
    textAt(bannerEl.querySelector('b'),headline);textAt(bannerEl.querySelector('em'),desc)
@@ -666,22 +771,26 @@ const Collab=(()=>{
    const retry=bannerEl.querySelector('button')
    retry.hidden=!(state.mode==='live'&&(store.error||store.serverReady===false));retry.disabled=reading
   }
-  const sendBtn=$('#viewPanel .action-send')
-  const next=store.sending.get(id)||'idle',lbl=sendBtn.querySelector('.send-label')
-  if(next!==sendBtn.dataset.state||lbl.textContent!==sendLabel(id)){
-   sendBtn.dataset.state=next;lbl.innerHTML=letterMarkup(sendLabel(id),true)
-   sendBtn.querySelector('.drop-ico').innerHTML=sending(id)?'<span data-glass-spin style="display:inline-flex">'+icon(sendIcon(id),15)+'</span>':icon(sendIcon(id),15)
+  const sendBtn=$('#viewPanel .action-send'),lbl=sendBtn.querySelector('.send-label')
+  if(lbl.textContent!==sendLabel(id)){
+   sendBtn.setAttribute('aria-label',sendLabel(id));lbl.innerHTML=letterMarkup(sendLabel(id),true)
+   sendBtn.querySelector('.drop-ico').innerHTML=pendingDraft(id)?'<span data-glass-spin style="display:inline-flex">'+icon(sendIcon(id),15)+'</span>':icon(sendIcon(id),15)
    Glass.mark(sendBtn)
   }
-  sendBtn.disabled=block
   const slide=$('#viewPanel #slideCheck')
   slide.setAttribute('aria-disabled',String(block));slide.tabIndex=off?-1:0
   if(block&&slideCtrl?.dragging&&slideCtrl.track===slide){slideCtrl.dragging=false;wakeSlide(slideCtrl)}
-  $$('#viewPanel .q-chip').forEach(b=>{b.disabled=block})
+  textAt($('#viewPanel [data-prompt-label]'),quickLabel(id))
+  $$('#viewPanel .q-chip').forEach((b,i)=>{
+   b.disabled=block
+   const busy=String(store.sending.get(id)?.quick===i)
+   if(b.getAttribute('aria-busy')!==busy)b.setAttribute('aria-busy',busy)
+  })
   $$('#viewPanel .kind-btn').forEach(b=>{b.disabled=off;setPill(b,b.dataset.value===kindFor(id))})
+  updateDraftUI(t)
   const draft=$('#viewPanel #collabDraft')
   draft.disabled=off;draft.placeholder=hint(id)
-  textAt($('#viewPanel [data-note-hint]'),note(id)?'只保存到本任务，不会下发或执行。':'')
+  textAt($('#viewPanel [data-note-hint]'),note(id)?'仅保存在本任务，不发送。':'')
   textAt($('#viewPanel [data-send-issue]'),store.issues.get(id)||'')
   textAt($('#viewPanel [data-policy-label]'),policyLabel(t));textAt($('#viewPanel [data-policy-info]'),policyInfo(t))
   textAt($('#viewPanel [data-policy-issue]'),store.policyIssues.get(id)||'')
@@ -690,7 +799,7 @@ const Collab=(()=>{
   $$('#viewPanel .policy-sheet button').forEach(b=>{
    const a=b.dataset.action
    if(a==='nativeCadence')return
-   b.disabled=off||busy||(a==='policyPingNow'&&sending(id))||(a==='policySave'&&!rebind(p)&&!store.policyDrafts.has(id))
+   b.disabled=off||busy||(a==='policyPingNow'&&(sending(id)||retryAhead(t)))||(a==='policySave'&&!rebind(p)&&!store.policyDrafts.has(id))
    if(a==='policyToggle')b.setAttribute('aria-checked',String(p.enabled&&!ended(t)))
    if(a==='policyStale')b.setAttribute('aria-checked',String(p.onlyWhenStale))
    if(a==='policyInterval')setPill(b,Number(b.dataset.value)===p.intervalMin)
@@ -733,8 +842,76 @@ const Collab=(()=>{
   if(current(id)){toast(message,true);refreshPanel()}
   return false
  }
- function editDraft(id,value){
+ // Keep the selection with its own draft. Restoring a card must never open
+ // the software keyboard or scroll the page until the reader taps the field.
+ function rememberCaret({target:el,type}){
+  if(el?.id!=='collabDraft'||!el.value||el.selectionStart==null)return
+  const t=task(),key=chatKey(t)
+  if(t&&el.dataset?.composerFrame===key&&store.drafts.get(t.id)===el.value)
+   store.carets.set(key,{range:[el.selectionStart,el.selectionEnd,el.selectionDirection],
+    top:type==='focusout'||type==='select'?el.scrollTop:store.carets.get(key)?.top})
+ }
+ function restoreDraft(t){
+  const key=chatKey(t),p=store.carets.get(key)
+  if(!p)return
+  const el=$('#collabDraft')
+  if(el&&el.dataset?.composerFrame===key&&el!==document.activeElement&&el.value===store.drafts.get(t.id)){
+   el.setSelectionRange(...p.range)
+   if(p.top>0)el.scrollTop=p.top
+  }
+ }
+ document.addEventListener('select',rememberCaret,true)
+ // The personal queue accepts a single line of 360 UTF-16 units. The
+ // original chat receives multiline text unmodified. Never shorten a draft
+ // when the owner switches tracks; conversion is a separate, explicit edit.
+ function draftInfo(t){
+  const id=t.id,input=store.drafts.get(id)||'',from=store.draftOrigins.get(id)
+  if(!note(id)&&retryAhead(t))return {issue:'任务已重试，先查看更新。',notice:true}
+  if(!note(id)&&input&&from&&from!==t.attempt)return {issue:'第 '+from+' 次的草稿',notice:true,carry:true}
+  if(!note(id)&&luoChatOn())return {issue:originalIssue(input),merge:false}
+  const raw=input.trim()
+  const merge=/[\r\n\t]/.test(raw),name=note(id)?'备忘':'问询'
+  const issue=raw.length>360?name+'最多 360 字，超出 '+(raw.length-360)+' 字。':merge?name+'仅支持单行。':''
+  return {issue,merge}
+ }
+ function updateDraftUI(t){
+  if(!t||!current(t.id))return
+  const el=$('#viewPanel #collabDraft')
+  if(!el)return
+  const {issue,merge,carry,notice}=draftInfo(t),block=!allowed(t)||sending(t.id)
+  const box=$('#viewPanel [data-draft-feedback]'),join=$('#viewPanel [data-action="mergeLines"]'),send=$('#viewPanel .action-send')
+  if(box){textAt(box.querySelector('span'),issue);box.hidden=!issue}
+  if(join){join.hidden=!merge;join.disabled=block}
+  const reuse=box?.querySelector('[data-action="carryDraft"]')
+  if(reuse){reuse.hidden=!carry;reuse.disabled=block}
+  if(send){
+   const off=block||!!issue||!(store.drafts.get(t.id)||'').trim()
+   if(send.disabled!==off)send.disabled=off
+   const next=draftState(t.id,off)
+   if(send.dataset.state!==next){send.dataset.state=next;Glass.mark(send)}
+  }
+  const invalid=String(!!issue&&!notice)
+  if(el.getAttribute('aria-invalid')!==invalid)el.setAttribute('aria-invalid',invalid)
+ }
+ function mergeLines(){
+  const t=task(),el=$('#collabDraft')
+  if(!el||!allowed(t)||sending(t.id)||!draftInfo(t).merge)return
+  const text=el.value.trim().replace(/[ \r\n\t]*[\r\n\t]+[ \r\n\t]*/g,' ')
+  el.value=text
+  editDraft(t.id,text,t.attempt);updateDraftUI(t)
+  el.focus({preventScroll:true});el.setSelectionRange(text.length,text.length);rememberCaret({target:el})
+ }
+ function carryDraft(){
+  const t=task(),el=$('#collabDraft')
+  if(!el||!allowed(t)||sending(t.id)||!draftInfo(t).carry||el.value!==store.drafts.get(t.id))return
+  editDraft(t.id,el.value,t.attempt);updateDraftUI(t)
+  el.focus({preventScroll:true})
+ }
+ function editDraft(id,value,attempt){
+  if(!value.trim())store.draftOrigins.delete(id)
+  else if(attempt)store.draftOrigins.set(id,attempt)
   store.drafts.set(id,value)
+  if(store.issues.delete(id)&&current(id))textAt($('#viewPanel [data-send-issue]'),'')
   store.inputVersion.set(id,(store.inputVersion.get(id)||0)+1)
   if(!sending(id))store.sending.delete(id)
  }
@@ -743,11 +920,18 @@ const Collab=(()=>{
   if(!allowed(t)||sending(taskId))return false
   const rawInput=overrideText??store.drafts.get(taskId)??''
   const text=rawInput.trim()
-  if(!text){$('#collabDraft')?.focus();return problem(taskId,'请先填写内容。')}
+  if(!text)return false
   const kind=overrideKind||kindFor(taskId)
+  if(kind!=='directive'&&retryAhead(t))return false
   const useRichChat=luoChatOn()&&kind==='ask'
+  if(overrideText!==null&&useRichChat&&originalIssue(rawInput))return false
+  if(overrideText===null&&draftInfo(t).issue){
+   if(current(taskId)){updateDraftUI(t);$('#collabDraft')?.focus()}
+   return false
+  }
   const version=store.inputVersion.get(taskId),session=epoch
-  store.sending.set(taskId,'pending');store.issues.delete(taskId)
+  const quick=kind==='ask'&&overrideText!=null?QUICK_PROMPTS.findIndex(([,text])=>text===overrideText):-1
+  store.sending.set(taskId,{version,draft:overrideText===null,quick});store.issues.delete(taskId)
   if(current(taskId))refreshPanel()
   if(useRichChat){
    const cKey=chatKey(t),sig=JSON.stringify([cKey,rawInput])
@@ -758,11 +942,14 @@ const Collab=(()=>{
     if(epoch!==session)return false
     if(out?.item?.thread!==t.id||out?.item?.attempt!==attempt||out?.item?.body!==rawInput)throw Error('receipt')
     store.chatPendingKeys.delete(sig)
+    // A read started before this receipt can only describe an earlier inbox.
+    store.chatReads.delete(cKey)
     const prev=chatItemsFor(t).filter(x=>x.id!==out.item.id)
-    store.chatItems.set(cKey,[...prev,out.item]);store.chatRaw.delete(cKey)
+    const wake=out.item.wake??out.wake
+    store.chatItems.set(cKey,[...prev,{...out.item,wake}]);store.chatRaw.delete(cKey)
     const unchanged=version===store.inputVersion.get(taskId)&&kind===kindFor(taskId)
     if(overrideText==null&&unchanged){
-     store.drafts.delete(taskId)
+     store.drafts.delete(taskId);store.draftOrigins.delete(taskId);store.carets.delete(chatKey(t))
      const d=current(taskId)&&$('#collabDraft')
      if(d&&d.value===rawInput)d.value=''
     }
@@ -774,7 +961,8 @@ const Collab=(()=>{
     startFastPoll(taskId)
     if(current(taskId)){
      refreshPanel()
-     toast(out.wake?.status==='delivered'?'已发出原话并唤醒原洛':'原话已保存 · '+chatWakeText(out.wake))
+     const feedback=chatWakeText(wake)
+     toast(wake?.status==='delivered'?'已通知洛':feedback.startsWith('已保存')?'原话'+feedback:'原话已保存 · '+feedback)
      const btn=$('.action-send');if(btn&&overrideText==null)Glass.pulse(btn,.62)
     }
     return true
@@ -798,7 +986,7 @@ const Collab=(()=>{
    else if(Date.parse(store.messages[index].updatedAt)<=Date.parse(msg.updatedAt))store.messages[index]=msg
    const unchanged=version===store.inputVersion.get(taskId)&&kind===kindFor(taskId)
    if(overrideText==null&&unchanged){
-    store.drafts.delete(taskId)
+    store.drafts.delete(taskId);store.draftOrigins.delete(taskId);store.carets.delete(chatKey(t))
     const d=current(taskId)&&$('#collabDraft')
     if(d&&d.value.trim()===text)d.value=''
    }
@@ -859,21 +1047,26 @@ const Collab=(()=>{
   }
  }
  function renderPanel(t){
-  const id=t.id,totalCount=messagesFor(id).length+chatItemsFor(t).length,draft=store.drafts.get(id)||'',kind=kindFor(id)
+  const id=t.id,totalCount=entryCount(t),draft=store.drafts.get(id)||'',kind=kindFor(id)
   if(luoChatOn()&&!store.chatRaw.has(chatKey(t)))syncTaskChat(t)
-  const sendState=store.sending.get(id)||'idle',off=!allowed(t),lock=off||sending(id)
-  const [headline,desc]=banner(t),online=!!(route(t)||store.inboxReady),showBanner=!online||!!(state.mode==='live'&&(store.error||store.serverReady===false))
+  const off=!allowed(t),lock=off||sending(id),dispatchLock=lock||retryAhead(t)
+  const [headline,desc]=banner(t),online=!!(route(t)||store.inboxReady),showBanner=!online||ended(t)||!!(state.mode==='live'&&(state.link!=='ok'||state.pause||store.error||store.serverReady===false))
   const info='<div class="collab-banner'+(online?'':' sandbox')+'" data-lens="tile" data-tint="'+(online?'active':'warn')+'"'+(showBanner?'':' hidden')+'><span><b>'+esc(headline)+'</b><em>'+esc(desc)+'</em></span>'+
    button('collabRetry','重新同步','','plain','',state.mode==='live'&&(store.error||store.serverReady===false)?'':'hidden')+'</div>'
   const stream='<small class="collab-hint" data-history-limit>'+(store.truncated?'仅显示最近 500 条记录中的本任务消息。':'')+'</small><div class="msg-stream" aria-label="任务协作消息记录（最新在前）">'+streamMarkup(t)+'</div>'+button('collabLatest','查看最新消息','ChevronDown','plain','','hidden')
-  const quick='<div class="quick-prompts" aria-label="一键快捷追问">'+QUICK_PROMPTS.map(([l,p],i)=>button('collabPrompt',esc(l),'','q-chip',String(i),'data-lens="tile" title="点击直接发送：'+esc(p)+'"'+disabled(lock))).join('')+'</div>'
-  const composer='<div class="composer"><label class="sr" for="collabDraft">提交问询或保存备忘</label><textarea id="collabDraft" rows="2" maxlength="'+(luoChatOn()?2400:360)+'" placeholder="'+hint(id)+'"'+disabled(off)+'>'+esc(draft)+'</textarea>'+
+  const quick='<div class="quick-prompts" role="group" aria-label="快捷追问"><span class="quick-label">'+icon('Zap',14)+'<span data-prompt-label aria-live="polite">'+quickLabel(id)+'</span></span>'+
+   QUICK_PROMPTS.map(([l,p],i)=>button('collabPrompt','<span><span class="quick-verb">'+esc(l.slice(0,2))+'</span>'+esc(l.slice(2))+'</span>','','q-chip',String(i),'data-lens="tile" aria-busy="'+(store.sending.get(id)?.quick===i)+'" aria-label="'+esc(l)+'" aria-description="点击直接发送：'+esc(p)+'" title="点击直接发送：'+esc(p)+'"'+disabled(dispatchLock))).join('')+'</div>'
+  const feedback=draftInfo(t),offSend=lock||!!feedback.issue||!draft.trim(),sendState=draftState(id,offSend)
+  const validation='<div id="draftFeedback" data-draft-feedback'+(feedback.issue?'':' hidden')+'><span role="status">'+esc(feedback.issue)+'</span>'+
+   button('mergeLines','合并换行','','plain','',(feedback.merge?'':' hidden')+disabled(lock))+
+   (store.draftOrigins.has(id)&&store.draftOrigins.get(id)!==t.attempt?button('carryDraft','沿用到第 '+t.attempt+' 次','','plain','',(feedback.carry?'':' hidden')+disabled(lock)):'')+'</div>'
+  const composer='<div class="composer"><label class="sr" for="collabDraft">提交问询或保存备忘</label><textarea id="collabDraft" aria-describedby="draftFeedback" aria-invalid="'+(!!feedback.issue&&!feedback.notice)+'" data-composer-frame="'+esc(chatKey(t))+'" rows="2" placeholder="'+hint(id)+'"'+disabled(off)+'>'+esc(draft)+'</textarea>'+validation+
    '<div class="composer-bar"><div class="kind-pills seg-mini" data-lens-track role="group" aria-label="消息类型">'+[['ask','追问'],['directive','备忘']].map(([k,v])=>button('collabKind',v,'','kind-btn',k,(kind===k?'data-lens="pill" ':'')+'aria-pressed="'+(kind===k)+'"'+disabled(off))).join('')+'</div>'+
-   '<button type="button" class="action-send" data-action="collabSend" data-lens="action" data-state="'+sendState+'"'+disabled(lock)+'><span class="send-label">'+sendLabel(id)+'</span><span class="drop-ico" aria-hidden="true">'+icon(sendIcon(id),15)+'</span></button></div>'+
-   '<small class="collab-hint" data-note-hint>'+(note(id)?'只保存到本任务，不会下发或执行。':'')+'</small><p role="status" class="collab-issue" data-send-issue>'+esc(store.issues.get(id)||'')+'</p></div>'
-  const slide='<div class="slide-confirm"><div class="slide-track" id="slideCheck" role="slider" tabindex="'+(off?-1:0)+'" aria-disabled="'+lock+'" aria-label="右滑提交状态核查，键盘按 End 或回车确认" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="slide-bed"><div class="slide-fill"></div></div><span class="slide-label shimmer-text">右滑提交状态核查</span><div class="slide-thumb" data-lens="slide" aria-hidden="true">'+icon('ChevronRight',17)+'</div></div></div>'
-  const hasDaily=!!(dailyItem(t)||stopItem(t)),dailyHTML=dailyMarkup(t)
-  return '<div class="collab-grid"><section class="sheet" data-lens="sheet"><div class="section-title"><h2>任务协作 · '+esc(t.actor.name)+'</h2><span class="count collab-count">'+totalCount+'</span></div>'+info+quick+composer+stream+slide+'</section><section class="sheet policy-sheet" data-lens="sheet"><div data-native-clock'+(dailyHTML?'':' hidden')+'>'+dailyHTML+'</div><details data-old-policy'+(dailyItem(t)?.via==='patrol'?' hidden':'')+' data-has-daily="'+!!hasDaily+'"'+(hasDaily?'':' open')+'><summary'+(hasDaily?'':' hidden')+'>原协调方规则</summary>'+scheduleMarkup(t)+'</details></section></div>'
+   '<button type="button" class="action-send" aria-label="'+sendLabel(id)+'" data-action="collabSend" data-lens="action" data-state="'+sendState+'"'+disabled(offSend)+'><span class="send-label">'+sendLabel(id)+'</span><span class="drop-ico" aria-hidden="true">'+icon(sendIcon(id),15)+'</span></button></div>'+
+   '<small class="collab-hint" data-note-hint>'+(note(id)?'仅保存在本任务，不发送。':'')+'</small><p role="status" class="collab-issue" data-send-issue>'+esc(store.issues.get(id)||'')+'</p></div>'
+  const slide='<div class="slide-confirm"><div class="slide-track" id="slideCheck" role="slider" tabindex="'+(off?-1:0)+'" aria-disabled="'+dispatchLock+'" aria-label="右滑提交状态核查，键盘按 End 或回车确认" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="slide-bed"><div class="slide-fill"></div></div><span class="slide-label shimmer-text">右滑提交状态核查</span><div class="slide-thumb" data-lens="slide" aria-hidden="true">'+icon('ChevronRight',17)+'</div></div></div>'
+  const readonly=state.mode==='file'||ended(t),hasDaily=!!(dailyItem(t)||stopItem(t)||readonly),dailyHTML=dailyMarkup(t)
+  return '<div class="collab-grid" data-readonly="'+readonly+'"><section class="sheet" data-lens="sheet"><div class="section-title"><h2>任务协作 · '+esc(t.actor.name)+'</h2><span class="count collab-count"'+(totalCount?'':' hidden')+'>'+totalCount+'</span></div>'+info+composer+quick+stream+slide+'</section><section class="sheet policy-sheet" data-lens="sheet"><div data-native-clock'+(dailyHTML?'':' hidden')+'>'+dailyHTML+'</div><details data-old-policy'+(dailyItem(t)?.via==='patrol'?' hidden':'')+' data-has-daily="'+!!hasDaily+'"'+(hasDaily?'':' open')+'><summary'+(hasDaily?'':' hidden')+'>'+(readonly?'查看核查规则':'原协调方规则')+'</summary>'+scheduleMarkup(t)+'</details></section></div>'
  }
  /* ==================== Authentic GlassSlideToConfirm Physics Engine ====================
   * Velocity squash & stretch + underdamped elastic membrane track bulge (omega 24 / zeta 0.32)
@@ -1027,7 +1220,19 @@ const Collab=(()=>{
  }
  document.addEventListener('keydown',e=>{
   if(e.target.id==='collabDraft'&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'&&!e.isComposing){
-   const t=task();if(t){e.preventDefault();send(t.id)}
+   const t=task();if(t&&belongs(e.target,t)){e.preventDefault();if(!e.repeat)send(t.id)}
+   return
+  }
+  if(e.target.id==='nativeSeconds'&&!e.isComposing&&!e.target.disabled){
+   const t=task(),x=t&&dailyItem(t)
+   if(!frameOwns(e.target,x)||dailyBusy(t,x))return
+   if(e.key==='Enter'){e.preventDefault();if(!e.repeat)changeDaily('custom');return}
+   if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||!['ArrowUp','ArrowDown'].includes(e.key))return
+   const n=secondsValue(e.target.value)
+   if(!Number.isSafeInteger(n))return
+   e.preventDefault()
+   const next=String(Math.min(600,Math.max(x.floor,n+(e.key==='ArrowUp'?1:-1))))
+   e.target.value=next;store.nativeDrafts.set(dailyKey(x),next)
    return
   }
   if(e.target.id!=='slideCheck'||slideBlocked(e.target)||e.isComposing)return
@@ -1040,19 +1245,23 @@ const Collab=(()=>{
   }
  })
  document.addEventListener('focusout',e=>{
+  rememberCaret(e)
   if(e.target===slideCtrl?.track&&slideCtrl.keyboard){slideCtrl.keyboard=0;wakeSlide(slideCtrl)}
- })
+ },true)
  document.addEventListener('input',e=>{
   const t=task();if(!t)return
   if(e.target.id==='collabDraft'){
-   const last=store.sending.get(t.id);editDraft(t.id,e.target.value)
-   if(last==='success')refreshPanel()
+   if(!belongs(e.target,t))return
+   followDraftTail(e.target,store.drafts.get(t.id)||'',e)
+   const redraw=pendingDraft(t.id)||store.sending.get(t.id)==='success'
+   editDraft(t.id,e.target.value,t.attempt);rememberCaret(e);updateDraftUI(t)
+   if(redraw)refreshPanel()
   }
   if(e.target.id==='policyPrompt')editPolicy(t.id,e.target.value)
-  if(e.target.id==='nativeSeconds'){const x=dailyItem(t);if(x)store.nativeDrafts.set(dailyKey(x),e.target.value)}
+  if(e.target.id==='nativeSeconds'){const x=dailyItem(t);if(frameOwns(e.target,x))store.nativeDrafts.set(dailyKey(x),e.target.value)}
  })
  return {
-  changeDaily,signal,receiptLabel,dailySummary,QUICK_PROMPTS,clear,syncLive,renderPanel,send,savePolicy,policyFor,policyLabel,policyActive,messagesFor,unreadCount,refreshPanel,
+  changeDaily,signal,receiptLabel,dailySummary,QUICK_PROMPTS,clear,syncLive,renderPanel,send,savePolicy,policyFor,policyLabel,policyActive,messagesFor,entryCount,resume,restoreDraft,pulseTime,mergeLines,carryDraft,unreadCount,refreshPanel,
   latest:()=>{const stream=$('#viewPanel .msg-stream');if(stream){stream.scrollTop=stream.scrollHeight;stream.focus({preventScroll:true});$('#viewPanel [data-action="collabLatest"]').hidden=true}},
   setPrompt:(idx)=>{
    const t=task(),item=QUICK_PROMPTS[Number(idx)];if(!allowed(t)||!item||sending(t.id))return false

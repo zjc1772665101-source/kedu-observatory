@@ -16,7 +16,7 @@ const Deck=(()=>{
   layer.append(css)
  }
  const resetLayer=node=>{if(css)layer.replaceChildren(...(node?[css,node]:[css]));else layer.replaceChildren(...(node?[node]:[]))}
- let transfer=null,glide=null,drag=null,frame=0,blockedClick=0,moving=false,swipingNow=false
+ let turnId=0,trackRibbon=null,transfer=null,glide=null,drag=null,frame=0,blockedClick=0,moving=false,swipingNow=false
  const idle=()=>({view:'overview',logs:blankLogs(),cursor:'',reading:'made',y:0,anchor:null})
  const save=(gesture,y=scrollY,width=innerWidth)=>{
   if(!task())return
@@ -32,12 +32,17 @@ const Deck=(()=>{
   return {...page,anchor:same?null:page.anchor,logs:{...page.logs,limit:page.logs.limit+add}}
  }
  const draw=(x,jump=0,y=0)=>{
-  const span=Math.max(1,Math.abs(jump)),prog=Math.min(1,Math.abs(x)/span)
+  trackRibbon?.(-x/Math.max(1,Math.abs(jump)))
+  placeLeaves(x,jump,y)
+ }
+ function placeLeaves(x,jump,y){
+  const prog=Math.min(1,Math.abs(x)/Math.max(1,Math.abs(jump)))
   const scaleOut=(1-prog*.022).toFixed(4),scaleIn=(.978+prog*.022).toFixed(4)
   leaf.style.transform='translate3d('+x.toFixed(2)+'px,0,0) scale('+scaleOut+')'
   if(!peek.hidden)peek.style.transform='translate3d('+(x+jump).toFixed(2)+'px,'+y+'px,0) scale('+scaleIn+')'
  }
  function flush(){
+  trackRibbon?.(0);trackRibbon=null
   if(frame)cancelAnimationFrame(frame)
   moving=false;swipingNow=false;frame=0;glide=null
   leaf.style.removeProperty('transform-origin');peek.style.removeProperty('transform-origin')
@@ -49,20 +54,26 @@ const Deck=(()=>{
   const p=$('.page-control')
   if(p){p.style.removeProperty('--drag');const was=p.dataset.pull;delete p.dataset.pull;if(was)Glass.mark(p)}
  }
- function cancel(){
+ function cancel(restore=true){
   transfer?.(true)
   Glass.armDeck?.(false)
+  const done=restore!==false&&swipingNow&&(glide?.onDone||drag?.resume)
   const d=drag;drag=null
   if(d?.swapFrame)cancelAnimationFrame(d.swapFrame)
   if(d)try{if(d.capture.hasPointerCapture(d.id))d.capture.releasePointerCapture(d.id)}catch{}
   flush()
+  // An interruption must not leave an already committed page half-painted.
+  // Never merge a pending edition or celebrate an interrupted transition.
+  if(done)done(false)
  }
- function clear(){transfer=null;delete book.dataset.landing;cancel();memory.clear();blockedClick=0}
- function setGhost(node){
-  node.removeAttribute('style')
-  for(const c of node.querySelectorAll('canvas'))if(c.hasAttribute('data-glass-skip'))c.remove()
-  // Cloned canvases have no pixels. Let the inert copy use its paper surface.
-  for(const el of node.querySelectorAll('[data-optics]'))el.removeAttribute('data-optics')
+ function clear(){turnId++;transfer=null;delete book.dataset.landing;cancel(false);memory.clear();blockedClick=0}
+ function setGhost(node,clean=true){
+  if(clean){
+   node.removeAttribute('style')
+   // Cloned canvases have no pixels. Let the inert copy use its paper surface.
+   for(const c of node.querySelectorAll('canvas'))if(c.hasAttribute('data-glass-skip'))c.remove()
+   for(const el of node.querySelectorAll('[data-optics]'))el.removeAttribute('data-optics')
+  }
   resetLayer(node);peek.hidden=false;book.classList.add('turning')
  }
  function prepare(t,d){
@@ -77,7 +88,8 @@ const Deck=(()=>{
    node.innerHTML='<div id="hero">'+leadMarkup(t)+'</div><div id="body">'+bodyMarkup(t)+'</div>'
   }finally{Object.assign(state,saved)}
   d.previews.set(t.id,{node,y:cached.y,mode:cached.view,data:state.data})
-  setGhost(node)
+  // Hand-built neighbours never contain a live canvas. Only clones need scrubbing.
+  setGhost(node,false)
   return cached.y
  }
  // Keep the two original visual trees through commit. The live #hero/#body
@@ -111,10 +123,11 @@ const Deck=(()=>{
   moving=true;book.classList.add('turning')
   const spring={x:offset,v:Math.max(-2600,Math.min(v,2600))}
   const start=performance.now(),physics=snap?{omega:27,zeta:.84}:{omega:29,zeta:.95}
-  glide={spring,jump,dy,onDone,physics}
+  glide={spring,jump,dy,onDone,physics,width:innerWidth}
   let prev=start
   const paint=x=>join?draw(x+jump,-jump,-dy):draw(x,jump,dy)
   if(join){
+   glide.landing=book.dataset.arriving
    book.dataset.landing='true'
    transfer=finish=>{
     transfer=null
@@ -135,11 +148,19 @@ const Deck=(()=>{
   }
   frame=requestAnimationFrame(advance)
  }
- function refocus(target,wasDialog,before){
+ function refocus(target,wasDialog,before,railKey){
   if(before?.matches('.turn')){
    const hint=$('.turn.'+(before.classList.contains('back')?'back':'forward'))
    const btn=!hint||hint.disabled?$('.switcher'):hint
    btn?.focus({preventScroll:true})
+  }else if(railKey&&!expanded.matches){
+   // Keep keyboard travel on the strip without losing a restored scroll
+   // position. Off-screen pills yield to the persistent page switcher.
+   const current=$('.ribbon-pill.on')
+   const shown=current&&(!scrollY||current.getBoundingClientRect().top>=0)
+   const dest=shown?current:innerHeight>550?$('.switcher'):$('#focus')
+   if(shown&&!swipingNow)centerActiveRibbon(true)
+   dest?.focus({preventScroll:true})
   }else if(!wasDialog&&before?.matches('.task-card')){
    $('[data-action=task][aria-current=true]')?.focus({preventScroll:true})
   }else if(wasDialog||before&&!before.isConnected||!expanded.matches)$('#focus').focus({preventScroll:true})
@@ -154,7 +175,8 @@ const Deck=(()=>{
    state.newIds.delete(id);changeBar()
    return true
   }
-  if(!opts.swipe)cancel()
+  if(!opts.swipe)cancel(false)
+  const token=++turnId
   const from=state.selected,fromMode=state.view
   const oldY=scrollY,width=opts.gesture?.width??innerWidth
   save(opts.gesture,oldY,width)
@@ -163,10 +185,18 @@ const Deck=(()=>{
   const dir=opts.dir||Math.sign(next-order.index)
   const slide=!opts.immediate&&!Glass.reduced()&&!document.hidden&&!wasDialog&&dir&&order.index>=0&&next>=0&&(opts.swipe||opts.nav||Math.abs(next-order.index)===1)
   const stride=opts.span||book.clientWidth+12
+  // A neighbour tap and a drag share the same spring and optical budget.
+  // Do not rasterize the new backdrop or its log against a moving page.
+  const linked=slide&&!opts.swipe&&!expanded.matches
+  const staged=opts.swipe||linked
   let reused=false
   if(slide){
-   moving=true
-   if(opts.swipe){swipingNow=true;reused=promote(opts.preview,Math.abs((opts.x||0)+dir*stride)<.4)}
+   moving=true;swipingNow=!!staged
+   if(linked){
+    if(typeof beginRibbonTrack==='function')trackRibbon=beginRibbonTrack()
+    Glass.holdDeck?.(true)
+   }
+   if(opts.swipe)reused=promote(opts.preview,Math.abs((opts.x||0)+dir*stride)<.4)
    if(!reused)setGhost(leaf.cloneNode(true))
    if(opts.swipe)book.dataset.arriving=id
   }else flush()
@@ -184,7 +214,7 @@ const Deck=(()=>{
      if(chosen)btn.querySelector('.new-item')?.remove()
     }
    }
-   selection();syncLine();hero(task(),reused);detail(task(),reused)
+   selection();syncLine(true);hero(task(),reused);detail(task(),reused)
   }
   const deferPending=slide&&state.pending&&!state.pause
   if(!deferPending&&state.pending&&!state.pause){
@@ -192,37 +222,43 @@ const Deck=(()=>{
   }else{
    applyTargetDom()
   }
-  const selected=$('.task-card.chosen'),scroll=$('#tasks')
+  const selected=expanded.matches&&$('.task-card.chosen'),scroll=selected&&$('#tasks')
   if(selected&&scroll){
+   queueEntry(selected)
    const row=selected.getBoundingClientRect(),box=scroll.getBoundingClientRect()
    if(row.bottom>box.bottom)scroll.scrollTop+=row.bottom-box.bottom+4
    else if(row.top<box.top)scroll.scrollTop+=row.top-box.top-4
   }
-  const steady=slide&&opts.swipe&&oldY===page.y&&!page.anchor
+  const steady=slide&&staged&&oldY===page.y&&!page.anchor
   if(!steady)window.scrollTo(0,page.y)
   if(page.anchor){leaf.style.removeProperty('transform');afterRead(page.anchor)}
-  if(!opts.swipe)updateBookmark()
+  if(!staged)updateBookmark()
   const dy=steady?0:scrollY-oldY
   if(slide&&opts.swipe){
    leaf.style.transformOrigin='50% '+(opts.pivot+dy)+'px'
    peek.style.transformOrigin='50% '+opts.pivot+'px'
   }
-  const afterLand=()=>{
-   if(deferPending&&state.pending&&!state.pause&&state.selected===id){
+  const afterLand=(complete=true)=>{
+   if(token!==turnId)return
+   if(complete&&deferPending&&state.pending&&!state.pause&&state.selected===id){
     const cur=state.pending;setData(cur,true)
    }
-   const stage=opts.swipe&&typeof Ambient!=='undefined'&&state.selected===id&&task()
+   const stage=staged&&typeof Ambient!=='undefined'&&state.selected===id&&task()
    const finish=()=>{
-    if(!task()||state.selected!==id||document.hidden)return
+    if(token!==turnId||!task()||state.selected!==id||document.hidden)return
     if(moving||drag){requestAnimationFrame(finish);return}
-    if(opts.swipe){centerActiveRibbon();updateBookmark();fitBrief()}
+    if(staged){
+     centerActiveRibbon(true);updateBookmark();fitBrief()
+     if(typeof paintTrace==='function'&&(state.view==='overview'||state.view==='history'))paintTrace(task())
+    }
     if(typeof Ambient!=='undefined'){
      if(stage)Ambient.setTask(stage.id,facts(stage).unclosed?'blocked':facts(stage).stale?'review':stage.phase,true)
      else Ambient.setTask(task().id,facts(task()).unclosed?'blocked':facts(task()).stale?'review':task().phase)
      const lbl=$('.desk-art-cycle i');if(lbl)lbl.textContent=asciiBadgeText()
     }
-    if(opts.swipe&&Glass.sync)Glass.sync(false,true)
+    if(staged&&Glass.sync)Glass.sync(false,true)
     else paintGlass()
+    if(complete&&linked&&!popup.open)accent()
    }
    requestAnimationFrame(finish)
   }
@@ -235,12 +271,13 @@ const Deck=(()=>{
    }
   }
   else{if(!opts.immediate)Motion.enter($('#leaf'),dir||1);afterLand()}
-  if(!opts.swipe||before&&before!==document.body)refocus(task(),wasDialog,before)
+  if(!opts.swipe||before&&before!==document.body)refocus(task(),wasDialog,before,opts.railKey)
   else $('#spoken').textContent=t.title+' · '+phaseFor(t)+' · '+shortNote(t)
-  if(!opts.immediate&&!opts.swipe){
-   requestAnimationFrame(()=>Glass.light($('.page-control')))
+  function accent(){
+   Glass.light($('.page-control'))
    if(opts.nav&&dir>0)Motion.wave('horizontal',['blocked','failed'].includes(t.phase)?'danger':'amber')
   }
+  if(!staged&&!opts.immediate&&!Glass.reduced())requestAnimationFrame(()=>{if(token===turnId&&!popup.open)accent()})
   return true
  }
  function go(dir,opts={}){
@@ -279,6 +316,15 @@ const Deck=(()=>{
     d.pivot=d.y-(book.getBoundingClientRect?.().top??0)
    }
    const changingScroll=transfer&&glide?.dy
+   // A re-grab lands the preview before starting a new turn. Measure its
+   // tab while the old page is still painted; promote() invalidates layout.
+   const landing=transfer&&!changingScroll&&!Glass.reduced()&&glide?.landing
+   const primed=landing&&trackRibbon&&beginRibbonTrack(true,landing)
+   if(primed){
+    const limit=d.span-5
+    primed(-Math.max(-limit,Math.min(limit,dx+glide.spring.x))/d.span,landing)
+    trackRibbon=null
+   }
    transfer?.(false)
    if(changingScroll&&!Glass.reduced()){
     const y=scrollY
@@ -298,12 +344,10 @@ const Deck=(()=>{
      if(glide.trail&&glide.trail.data===state.data)d.previews.set(glide.trail.id,glide.trail)
      glide=null;frame=0;moving=false
     }
+    if(typeof beginRibbonTrack==='function')trackRibbon=primed&&landing===d.origin?primed:beginRibbonTrack(!!d.carry)
     Glass.holdDeck?.(true)
-    // A 35,000px log is not a viewport. Scale around the grabbed point.
-    leaf.style.transformOrigin='50% '+d.pivot+'px'
    }
    try{d.capture.setPointerCapture(d.id)}catch{}
-   book.classList.add('turning')
   }
   if(e.cancelable)e.preventDefault()
   const dt=e.timeStamp-d.prevT
@@ -321,19 +365,28 @@ const Deck=(()=>{
   }
   const dir=visual>0?-1:1,target=dir>0?d.next:d.prev
   d.dir=dir
-  if(!d.paintedDir||Glass.reduced())syncSide(d)
+  d.offset=target?Math.sign(visual)*Math.min(Math.abs(visual),d.span-5):GL.rubberBand(visual,Math.min(76,d.span*.2),.52)
+  // A scrollLeft write can force layout. Do it before attaching the
+  // neighbour to the shadow tree, not after creating its full layout.
+  const animate=!Glass.reduced()
+  if(animate)trackRibbon?.(-d.offset/d.span)
+  if(!d.paintedDir){
+   // A long log is not a viewport. Scale around the grabbed point.
+   if(animate)leaf.style.transformOrigin='50% '+d.pivot+'px'
+   book.classList.add('turning')
+  }
+  if(!d.paintedDir||!animate)syncSide(d)
   else if(dir!==d.paintedDir&&!d.swapFrame){
    // A burst of sub-frame reversals paints only the final neighbour.
    // Translate the live leaf immediately; never let a stale neighbour show.
    d.swapFrame=requestAnimationFrame(()=>{
     d.swapFrame=0
     if(drag!==d)return
-    syncSide(d);draw(d.offset,d.dir*d.span,d.peekY)
+    syncSide(d);placeLeaves(d.offset,d.dir*d.span,d.peekY)
    })
   }
-  d.offset=target?Math.sign(visual)*Math.min(Math.abs(visual),d.span-5):GL.rubberBand(visual,Math.min(76,d.span*.2),.52)
-  if(!Glass.reduced()){
-   draw(d.offset,d.paintedDir*d.span,d.peekY)
+  if(animate){
+   placeLeaves(d.offset,d.paintedDir*d.span,d.peekY)
    $('.page-control')?.style.setProperty('--drag',Math.max(-1,Math.min(1,dx/(d.span*.25))).toFixed(3))
   }
  }
@@ -356,6 +409,9 @@ const Deck=(()=>{
   // A touch starting on a child implicitly captures it. The old child loses
   // capture before the new deck owner receives gotpointercapture.
   if(e.type==='lostpointercapture'&&e.target!==d.capture&&d.capture.hasPointerCapture(d.id))return
+  // Touch hardware can coalesce a run of pointermoves before lift. The last
+  // coordinate can be the difference between a turn and a deliberate return.
+  if(d.locked&&e.type==='pointerup'&&Number.isFinite(e.clientX)&&e.clientX!==d.x+d.distance) movingPointer(e)
   drag=null
   Glass.armDeck?.(false)
   if(!d.locked)return
@@ -389,14 +445,26 @@ const Deck=(()=>{
    const speedPx=Math.max(.9,Math.abs(speed),Math.abs(d.offset)/85)
    const start=performance.now(),spring={x:d.offset,v:-intended*speedPx*1000}
    moving=true;swipingNow=true
-   glide={spring,jump:d.dir*d.span,dy:d.peekY,onDone:d.resume,physics:d.carry.physics}
+   glide={spring,width:d.width,jump:d.dir*d.span,dy:d.peekY,onDone:d.resume,physics:d.carry.physics}
+   // A third flick can arrive before either old plane has left the stage.
+   // Keep the committed target in the same transfer slot as a normal coast:
+   // cancelling an animation frame must not throw away a confirmed turn.
+   book.dataset.landing='true'
+   const handoff=transfer=finish=>{
+    if(transfer!==handoff)return
+    transfer=null;delete book.dataset.landing
+    if(frame)cancelAnimationFrame(frame)
+    frame=0;glide=null
+    if(state.selected!==d.origin||popup.open){flush();return}
+    if(!d.previews.has(target.id))prepare(target,d)
+    if(!land(finish?-intended*d.span:0))flush()
+   }
    const cross=stamp=>{
     const x=d.offset-intended*Math.max(0,stamp-start)*speedPx
     if(x*intended>0&&!document.hidden&&!Glass.reduced()){
      spring.x=x;draw(x,d.dir*d.span,d.peekY);frame=requestAnimationFrame(cross);return
     }
-    frame=0;glide=null
-    if(state.selected!==d.origin||popup.open||!land(0))flush()
+    handoff(false)
    }
    frame=requestAnimationFrame(cross);return
   }
@@ -414,7 +482,9 @@ const Deck=(()=>{
  document.addEventListener('click',e=>{
   if(e.detail>0&&(performance.now()<blockedClick||transfer&&e.target.closest('#book,.page-control'))){e.preventDefault();e.stopImmediatePropagation();blockedClick=0}
  },true)
- window.addEventListener('resize',cancel)
+ // Collapsing browser chrome changes height, not the distance being tracked.
+ // Rotate or resize the reading column and we really do need a new capture.
+ window.addEventListener('resize',()=>{if((drag?.width??glide?.width??innerWidth)!==innerWidth)cancel()})
  window.addEventListener('blur',cancel)
  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancel()})
  matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change',cancel)

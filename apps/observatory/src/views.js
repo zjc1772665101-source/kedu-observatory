@@ -51,19 +51,65 @@ const phaseFor=t=>phaseStatus(t).label
 const phaseBadge=(t,f)=>{const {tone,label}=phaseStatus(t,f);return badge(tone,label,sourceCard(t)?t.id:'')}
 const issueOf=t=>{const f=facts(t);if(f.unclosed)return phases[t.phase]+' · 资源待释放';if(f.blocked)return f.blocked.name+' · '+f.blocked.actor.name;if(t.phase==='failed')return '失败'+(f.stale?' · 证据过旧':'');if(t.phase==='blocked')return '遇到问题'+(f.stale?' · 证据过旧':'');if(f.stale)return '超 '+duration(t.staleAfter)+' 未确认';if(t.progress?.made===null)return '产出数量未知';if(f.waitingForProof)return '保存回执未知';if(f.noMovement)return t.confirmedAt?'有核对 · 无新增产出':'未确认 · 无新增产出';if(f.needsSave&&t.progress.made===t.progress.total)return '待保存 '+(t.progress.made-t.progress.saved)+' '+t.progress.unit;return phaseFor(t)}
 const flag=t=>{const f=facts(t);return f.unclosed?0:f.blocked||['failed','blocked'].includes(t.phase)?1:f.stale?2:f.needsAttention?3:9}
-const alertTasks=()=>all().filter(t=>facts(t).needsAttention&&!personallyHandled(t)).sort((a,b)=>flag(a)-flag(b)||a.updatedAt.localeCompare(b.updatedAt))
+const attentionNeeded=t=>facts(t).needsAttention&&!personallyHandled(t)
+const alertCount=()=>{let n=0;for(const t of all())if(attentionNeeded(t))n++;return n}
+const alertTasks=()=>all().filter(attentionNeeded).sort((a,b)=>flag(a)-flag(b)||a.updatedAt.localeCompare(b.updatedAt))
 const normalized=s=>s.normalize('NFKC').toLocaleLowerCase().trim()
 const expanded=matchMedia('(min-width: 901px)')
-const anyTag=(t,v)=>normalized([t.title,t.group,t.id,t.actor.name,t.actor.role,...t.steps.flatMap(s=>[s.name,s.actor.name])].join(' ')).includes(normalized(v))
+// Use object identity, not a task id: a replacement snapshot may confirm a
+// different model. Never fold the requested model into the verified one.
+const findCache=new WeakMap()
+const modelKey=v=>v.replace(/[\s·_−–—-]+/g,'')
+function taskFields(t){
+ if(findCache.has(t))return findCache.get(t)
+ const fields=[]
+ const add=(text,cue,model=false)=>{
+  if(!text)return
+  const key=normalized(text)
+  fields.push({key,cue,code:model?modelKey(key):''})
+ }
+ const author=(a,step='')=>{
+  const role=[a.name,a.role].filter(Boolean).join(' · ')
+  add(step||a.name,step?a.name+' · '+step:role)
+  if(step)add(a.name,a.name+' · '+step)
+  add(a.role,role)
+  const scope=step?'子任务':''
+  if(a.confirmed&&a.proof)add(a.confirmed,scope+'实证 · '+a.name+' · '+a.confirmed,true)
+  if(a.requested&&(!a.proof||a.requested!==a.confirmed))add(a.requested,scope+'要求 · '+a.name+' · '+a.requested,true)
+ }
+ add(t.title,'');author(t.actor)
+ add(t.group,'分组 · '+t.group);add(t.id,'标识 · '+t.id)
+ for(const step of t.steps)author(step.actor,step.name)
+ for(const r of t.resources||[])add(r.name,'资源 · '+r.name)
+ // Retain older, space-delimited multi-field lookups.
+ const old=[t.title,t.group,t.id,t.actor.name,t.actor.role,...t.steps.flatMap(s=>[s.name,s.actor.name])]
+ add(old.join(' '),t.actor.name+' · '+t.group)
+ findCache.set(t,fields);return fields
+}
+function findTag(t,q){
+ if(!q)return ''
+ const code=modelKey(q)
+ for(const f of taskFields(t))if(f.key.includes(q)||(f.code&&code&&f.code.includes(code)))return f.cue
+ return null
+}
+const anyTag=(t,v)=>!v||findTag(t,normalized(v))!==null
+const searchCue=(t,q=normalized(state.search||''))=>findTag(t,q)||''
+const findHint=cue=>cue?'<span class="task-find" title="'+esc(cue)+'">'+esc(cue)+'</span>':''
 const personalView=()=>['inbox','later','handled'].includes(state.filter)
 const triageOn=()=>state.mode==='live'&&typeof Triage!=='undefined'
 const personallyHandled=t=>triageOn()&&Triage.matches(t,'handled')
 const listedAsDone=t=>facts(t).finished||personallyHandled(t)
 const listedAsActive=t=>!facts(t).ended&&t.phase!=='failed'&&!personallyHandled(t)
-const triageRow=(t,html,kind)=>triageOn()?'<div class="mark-row '+kind+'">'+html+Triage.controls(t)+'</div>':html
+const triageRow=(t,html,kind,entry=true)=>triageOn()?'<div class="mark-row '+kind+'">'+html+Triage.controls(t,entry)+'</div>':html
 const visibleTasks=()=>{
- const list=all().filter(t=>(state.filter==='all'||(personalView()&&triageOn()&&Triage.matches(t,state.filter))||(state.filter==='watch'&&facts(t).needsAttention&&!personallyHandled(t))||(state.filter==='done'&&listedAsDone(t))||(state.filter==='active'&&listedAsActive(t)))&&anyTag(t,state.search))
- return state.sort==='priority'?[...list].sort((a,b)=>flag(a)-flag(b)||b.updatedAt.localeCompare(a.updatedAt)):list
+ const query=normalized(state.search||'')
+ const list=all().filter(t=>(state.filter==='all'||(personalView()&&triageOn()&&Triage.matches(t,state.filter))||(state.filter==='watch'&&attentionNeeded(t))||(state.filter==='done'&&listedAsDone(t))||(state.filter==='active'&&listedAsActive(t)))&&(!query||findTag(t,query)!==null))
+ // filter already made a copy. Equal ISO instants keep the provider's stable order.
+ const recent=(a,b)=>a.updatedAt===b.updatedAt?0:a.updatedAt>b.updatedAt?-1:1
+ if(state.sort!=='priority'||list.length<2)return list.sort(recent)
+ const rank=new Map()
+ for(const t of list)rank.set(t,flag(t))
+ return list.sort((a,b)=>rank.get(a)-rank.get(b)||recent(a,b))
 }
 function keyValue(label,value){return '<div class="pair"><span>'+esc(label)+'</span><div>'+value+'</div></div>'}
 function heading(caption,count='',tail=''){return '<div class="section-title"><h2>'+caption+'</h2>'+(count!==''?'<span class="count">'+count+'</span>':'')+tail+'</div>'}
@@ -73,79 +119,150 @@ const testing=()=>state.mode==='sample'||(state.mode==='live'&&VARIANT==='qa')
 function renderPulseStrip(){
  const el=$('#pulseStrip');if(!el)return
  const tasks=all()
- if(!tasks.length){el.innerHTML='';return}
- const urgent=alertTasks().length
+ if(!tasks.length){el.innerHTML='';el._summary='';return}
+ const urgent=alertCount()
  const charging=tasks.filter(t=>t.resources.some(r=>r.state==='active'||r.state==='releasing'||r.state==='unknown')).length
- const done=tasks.filter(t=>facts(t).finished).length
- const parts=[
-  button('filter','<i></i><span>全部 '+tasks.length+'</span>','','pulse-link','all','aria-pressed="'+(state.filter==='all')+'"'),
-  urgent?button('filter','<i></i><span>关注 '+urgent+'</span>','','pulse-link danger','watch','aria-pressed="'+(state.filter==='watch')+'"'):'',
-  charging?button('portfolio','<i></i><span>资源 '+charging+'</span>','','pulse-link warn','cost'):'',
-  done?button('filter','<i></i><span>验收 '+done+'</span>','','pulse-link ok','done','aria-pressed="'+(state.filter==='done')+'"'):''
- ].filter(Boolean)
- el.innerHTML=parts.join('<span class="pulse-sep" aria-hidden="true">·</span>')
+ // The same inbox rules as the task rail. A personal mark never certifies the work.
+ const summary=tasks.filter(listedAsActive).length
+ const markup='<span class="pulse-count">'+summary+' 项进行中</span>'+
+  (urgent?button('alerts','<i></i><span>'+urgent+' 项需关注</span>','','pulse-link danger'):'')+
+  (charging?button('portfolio','<span>资源 '+charging+'</span>','Cpu','pulse-link warn','cost','aria-label="查看 '+charging+' 项资源状态"'):'')
+ if(el._summary!==markup){el.innerHTML=markup;el._summary=markup}
 }
 function ops(){
  const feed=state.mode==='live'
  renderPulseStrip()
- $('#command').innerHTML=button('jump','快速切换 <kbd>⌘K</kbd>','Search','quick-open','','aria-label="快速切换任务与操作"')+'<span class="mast-divider" aria-hidden="true"></span>'
+ $('#command').innerHTML=button('jump','<kbd>'+(/Mac|iPhone|iPad/.test(typeof navigator==='undefined'?'':navigator.platform)?'⌘ K':'Ctrl K')+'</kbd>','Search','quick-open','','aria-label="快速切换任务与操作"')+'<span class="mast-divider" aria-hidden="true"></span>'
  $('#ops').innerHTML=button('data','<i class="status-dot" aria-hidden="true"></i><span>'+esc(modeText())+'</span>'+icon('ChevronDown',14),'','source-lens','','aria-haspopup="dialog" title="数据来源与导入"')+
  (feed?ib('refresh','立即刷新','RefreshCw','target-refresh'):'')+
  (feed&&document.documentElement.dataset.luoChat==='on'?ib('luoChat','与洛对话','MessagesSquare','studio-open'):'')+
  ib('studio','光境、自定义壁纸、ASCII 与液态玻璃工坊','Sparkles','studio-open')+
  ib('settings','快捷键与系统设置','Settings2')
 }
-function syncLine(){
+function connectionHealth(){
+ const feed=state.mode==='live',x=state.link
+ return feed?(state.pause&&['ok','loading','none'].includes(x)?'已暂停刷新':x==='loading'?'正在读取':x==='ok'?'已连接':x==='auth'?'未登录':x==='denied'?'无权查看':x==='none'?(state.data?.tasks.length?'本次未收到任务':'已连通 · 待首条任务'):x==='slow'?'请求超时':x==='older'?'已拦截异常版本':x==='bad'?'数据无效':'数据源断连'):(state.mode==='file'?'已导入':'仅供体验')}
+// The reader can be hundreds of lines below the connection banner.
+// Give the bookmark its own live context without changing its action.
+function bookmarkContext(){
+ if(state.mode==='file')return '本地记录'
+ if(state.mode!=='live')return '示例'
+ if(state.link==='slow')return '读取超时'
+ if(['older','bad'].includes(state.link))return '版本异常'
+ if(!['ok','loading'].includes(state.link))return '已断连'
+ if(state.pause)return '暂停刷新'
+ if(state.pending)return '上次记录'
+ return ''
+}
+function syncLine(taskOnly=false,painting=false){
  const d=state.data,feed=state.mode==='live',x=state.link
  const healthy=x==='ok'||x==='static'
- const health=feed?(state.pause&&['ok','loading'].includes(x)?'已暂停刷新':x==='loading'?'正在读取':x==='ok'?'已连接':x==='auth'?'未登录':x==='denied'?'无权查看':x==='none'?'已连通 · 待首条任务':x==='slow'?'请求超时':x==='older'?'已拦截异常版本':x==='bad'?'数据无效':'数据源断连'):(state.mode==='file'?'已导入':'仅供体验')
+ const health=connectionHealth()
+ if(state.modal==='data')syncDataDialog()
+ if(feed&&!d?.tasks.length){
+  const stamp=$('#emptyRead'),cadence=$('#emptyCadence')
+  if(stamp&&state.checkedAt)stamp.textContent=clock(state.checkedAt)
+  if(cadence)cadence.hidden=!!state.pause
+ }
  const historical=state.mode==='file'||feed&&(state.pause||x!=='ok'||!!state.pending)
- document.documentElement.dataset.historical=historical?'yes':'no'
+ const root=document.documentElement,mode=historical?'yes':'no'
+ const pin=!painting&&!taskOnly&&root.scrollTop>70&&(root.dataset.historical!==mode||$('#sync strong')?.textContent!==health)?pinReading():null
+ if(root.dataset.historical!==mode)root.dataset.historical=mode
+ if(state.modal==='map')syncMapByline()
+ const origin=$('#bookmarkOrigin')
+ if(origin){const label=bookmarkContext();if(origin.textContent!==label)origin.textContent=label}
  const current=$('#hero .live-history');if(current)current.hidden=!historical
+ const plan=$('#hero .next:not(.finished) b')?.lastChild
+ if(plan?.nodeType===3&&task()){
+  const label=historical||facts(task()).stale?'上次计划':'下一步'
+  if(plan.nodeValue!==label)plan.nodeValue=label
+ }
  const badgeEl=$('.source-lens')
- if(badgeEl){
-  badgeEl.classList.toggle('trouble',(!healthy||state.pause)&&x!=='loading'&&x!=='none')
+ if(!taskOnly&&badgeEl){
+  badgeEl.classList.toggle('trouble',(!healthy||state.pause)&&x!=='loading'&&(x!=='none'||!!d?.tasks.length))
   badgeEl.setAttribute('aria-label',modeText()+' · '+health+'，打开数据来源')
   badgeEl.title=health+(feed&&state.checkedAt?'，页面上次读取 '+clock(state.checkedAt):'')+' · 数据来源'
  }
- $('#sync').innerHTML='<div class="signal"><strong>'+health+'</strong></div>'
+ if(!taskOnly&&$('#sync strong')?.textContent!==health)$('#sync').innerHTML='<div class="signal"><strong>'+health+'</strong></div>'
  const notes=[]
- if(task()&&facts(task()).noMovement)notes.push((task().confirmedAt?'已收到核对心跳，但':'')+'超过 '+duration(task().staleAfter)+' 未见新增实质产出。')
- if(state.pause)notes.push('已暂停自动刷新，不会停止后台任务。')
- if(feed&&d?.tasks.length&&!healthy&&x!=='loading')notes.push(health+'，当前展示上次读取记录。'+(!state.pause?'稍后自动重试。':''))
+ if(task()&&facts(task()).noMovement)notes.push((task().confirmedAt?'已收到状态回报，但':'')+'超过 '+duration(task().staleAfter)+' 未见新进展。')
+ if(state.pause)notes.push('仅暂停页面刷新，不影响任务。')
+ if(feed&&d?.tasks.length&&!healthy&&x!=='loading')notes.push(health,'上次记录'+(!state.pause?' · 自动重试':''))
  if(state.mode==='file')notes.push('本地快照，不会自动更新。')
- if(d&&(d.tasks.length>=80||d.events.length>=2000||state.bytes>=960000))notes.push('接近容量上限（80%），请导出留档并联系维护者切窗。')
- if(state.staleNotice&&task()&&facts(task()).stale)notes.push('当前任务的最后确认时间已超过过期阈值。')
- const html=notes.length?'<div class="warnline" data-lens="tile" data-tint="danger">'+icon('CircleAlert',17)+'<div>'+notes.map(s=>'<span>'+esc(s)+'</span>').join(' ')+'</div>'+(state.pause?button('pause','恢复','','plain'):state.mode==='file'?button('file','换文件','','plain'):state.mode==='live'?button('refresh','重试','','plain'):'')+'</div>':''
- if($('#notices').innerHTML!==html)$('#notices').innerHTML=html
- renderPulseStrip()
- changeBar();$('#scope').textContent=(testing()?'示例与沙盒数据，不代表线上任务。 ':state.mode==='file'?'仅在本页读取。 ':'私有通道 · 北京时间。')
+ if(d&&(d.tasks.length>=80||d.events.length>=2000||state.bytes>=960000))notes.push('记录已接近上限，请导出留档。')
+ if(state.staleNotice&&task()&&facts(task()).stale)notes.push('超 '+duration(task().staleAfter)+' 未确认。')
+ const html=notes.length?'<div class="warnline" data-lens="tile" data-tint="danger">'+icon('CircleAlert',17)+'<div>'+notes.map(s=>'<span>'+esc(s)+'</span>').join(' ')+'</div>'+(state.pause?button('pause','恢复','','plain'):state.mode==='file'?button('file','换文件','','plain'):feed&&!healthy?button('refresh','重试','','plain'):'')+'</div>':''
+ // HTML/SVG serialization isn't a stable string identity. Preserve a
+ // live Retry (and its focus) when a second attempt gets the same reply.
+ const tray=$('#notices')
+ if((tray._notice??'')!==html){
+  const restore=tray.contains(document.activeElement)
+  tray._notice=html;tray.innerHTML=html
+  if(restore)(tray.querySelector('button')||$('.target-refresh'))?.focus({preventScroll:true})
+ }
+ if(!taskOnly){renderPulseStrip();syncResources()}
+ changeBar()
+ if(!taskOnly){
+  const scope=$('#scope'),message=testing()?'示例与沙盒数据，不代表线上任务。':state.mode==='file'?'仅在本页读取。':'私有通道 · 北京时间。'
+  if(scope.textContent!==message)scope.textContent=message
+ }
+ if(pin)afterRead(pin)
 }
+const taskCounts=(n,alert)=>[['all','全部',n],['active','进行',all().filter(listedAsActive).length],['watch','关注',alert],['done','完成',all().filter(listedAsDone).length]]
 function filterTabs(n,alert){
- return '<div class="tabs" id="filters" data-lens-track aria-label="任务筛选">'+[['all','全部',n],['active','进行',all().filter(listedAsActive).length],['watch','关注',alert],['done','完成',all().filter(listedAsDone).length]].map(([k,v,count])=>button('filter','<span>'+v+'</span>'+(k==='watch'&&count?'<b>'+count+'</b>':''),'','filter',k,(state.filter===k?'data-lens="pill" ':'')+'aria-pressed="'+(state.filter===k)+'" aria-label="'+v+'，'+count+' 项"')).join('')+'</div>'
+ return '<div class="tabs" id="filters" data-lens-track aria-label="任务筛选">'+taskCounts(n,alert).map(([k,v,count])=>button('filter','<span>'+v+'</span>'+(k==='watch'?'<b'+(count?'':' hidden')+'>'+count+'</b>':''),'','filter',k,(state.filter===k?'data-lens="pill" ':'')+'aria-pressed="'+(state.filter===k)+'" aria-label="'+v+'，'+count+' 项"')).join('')+'</div>'
+}
+function orderChoice(){
+ const priority=state.sort==='priority'
+ return {priority,content:icon('ListFilter',15)+'<span>'+(priority?'需关注优先':'最近更新')+'</span>',hint:'切换为'+(priority?'最近更新':'需关注优先')}
+}
+function drawerTools(){
+ const chatOn=state.mode==='live'&&document.documentElement.dataset.luoChat==='on'
+ return '<div class="queue-tools">'+(chatOn?ib('homeChat','与洛对话','MessagesSquare'):'')+
+  ib('portfolio','总览','LayoutDashboard')+ib('map','跨任务活动图谱','ChartNoAxesCombined')+'</div>'
 }
 function sidebar(compact=false){
- const n=all().length,alert=alertTasks().length
- const chatOn=state.mode==='live'&&document.documentElement.dataset.luoChat==='on'
- return '<div class="rail-top"><div class="rail-head"><h2>'+(compact?'选择任务':'任务列表')+'</h2><span class="count">'+n+'</span><div class="rail-tools">'+(chatOn?button('homeChat','与洛对话','MessagesSquare','ledger-open'):'')+button('portfolio','总览','LayoutDashboard','ledger-open')+ib('map','跨任务活动图谱','ChartNoAxesCombined','micro-plot')+'</div></div>'+
- '<div class="inputbox">'+icon('Search',15)+'<input id="taskSearch" type="search" maxlength="100" placeholder="搜索任务、执行者或代号" aria-label="搜索任务或执行者" value="'+esc(state.search)+'"><kbd>/</kbd></div>'+
- filterTabs(n,alert)+
- '<div class="sort-bar">'+(triageOn()?Triage.filter():'<span>排序方式</span>')+''+button('sort',state.sort==='priority'?'需关注优先':'最近更新','','sort-toggle','','aria-pressed="'+(state.sort==='priority')+'"')+'</div></div>'+
- '<div id="tasks">'+taskRows()+'</div>'
+ const n=all().length,alert=alertCount(),rows=visibleTasks()
+ const {content,hint,priority}=orderChoice(),personal=triageOn(),inline=!personal
+ const sort=button('sort',content,'','sort-toggle','','aria-pressed="'+priority+'" title="'+hint+'"')
+ const input='<div class="inputbox">'+icon('Search',16)+'<input id="taskSearch" type="search" maxlength="100" placeholder="任务、成员或模型" aria-label="搜索任务、执行者或模型" enterkeyhint="search" value="'+esc(state.search)+'">'+(compact?'':'<kbd>/</kbd>')+'</div>'
+ const tabs=filterTabs(n,alert),mine=personal?Triage.filter(compact):''
+ const top=compact?'<div class="queue-field">'+input+sort+'</div><div class="queue-groups">'+tabs+mine+'</div>':
+  '<div class="rail-head"><h2>任务列表</h2><span class="count">'+rows.length+'</span><div class="rail-tools">'+(inline?sort:'')+ib('map','跨任务活动图谱','ChartNoAxesCombined','micro-plot')+'</div></div>'+
+  input+tabs+(inline?'':'<div class="sort-bar">'+mine+sort+'</div>')
+ return '<div class="rail-top">'+top+'</div><div id="tasks" role="group" aria-label="任务，上下键定位，回车打开">'+taskRows(rows)+'</div>'
 }
-function taskRows(){
- const rows=visibleTasks()
- return (rows.length?'<div class="sr" role="status">筛选后 '+rows.length+' 个任务</div>':'')+rows.map(t=>{
-  const p=t.progress,f=facts(t),title=t.title,info=shortNote(t)
+function otherGroups(q){
+ return q&&state.filter!=='all'?all().filter(t=>findTag(t,q)!==null).length:0
+}
+function noTaskRow(){
+ const q=normalized(state.search||''),found=otherGroups(q)
+ if(found)return empty('FolderSearch','当前分组无匹配','',button('filter','在全部中查看 '+found+' 项'+icon('ChevronRight',16),'','plain queue-more','all'))
+ return empty('FolderSearch',!q&&personalView()&&triageOn()?Triage.emptyText():q?'没找到匹配的任务':'这组还没有任务','',state.search?button('clearQuery','清除搜索','RotateCcw','plain'):button('clearSearch','显示全部','List','plain'))
+}
+function rowPreview(t,f){
+ const text=shortNote(t)
+ // The line starts with a state chip. Only remove a complete introductory
+ // clause that repeats that chip, never a cause, condition or quotation.
+ if(!text||f.stale||f.blocked||!['requested','starting','running'].includes(t.phase))return text
+ const tag=phaseStatus(t,f).label,label=t.phase==='requested'&&tag===phases.requested&&text.startsWith(tag+'委派')?tag+'委派':tag
+ return text.startsWith(label)&&['，','：'].includes(text[label.length])?text.slice(label.length+1).trim()||text:text
+}
+const queueSummary=rows=>'筛选后 '+rows.length+' 个任务'
+function taskRows(rows=visibleTasks(),entry=rows.find(t=>t.id===state.selected)||rows[0]){
+ if(!rows.length)return noTaskRow()
+ const query=normalized(state.search||'')
+ return '<div class="sr" role="status">'+queueSummary(rows)+'</div>'+rows.map(t=>{
+  const cue=searchCue(t,query),p=t.progress,f=facts(t),title=t.title,info=t.progress&&!f.blocked&&!['blocked','failed'].includes(t.phase)?'':rowPreview(t,f)
   const tail=f.blocked||t.phase==='failed'||t.phase==='blocked'?info:p?(numFmt(p.made)+(p.total?' / '+numFmt(p.total):'')+' '+p.unit+(p.needsSave?' · 存 '+numFmt(p.saved):'')):(f.stale?'上次：'+phases[t.phase]:info)
   const miniBar=p&&p.total&&p.made!=null?'<span class="task-mini-bar" aria-hidden="true"><i class="m-made" style="width:'+barWidth(percent(p.made,p.total))+'"></i>'+(p.needsSave&&p.saved!=null?'<i class="m-saved" style="width:'+barWidth(percent(p.saved,p.total))+'"></i>':'')+'</span>':''
   const staleTag=f.stale&&(f.blocked||['blocked','failed'].includes(t.phase))?'<span class="task-stale-dot">· 过期</span>':''
-  const cost=f.unclosed?'待释放':resourceSignal(t,true,f)
-  const costTag=cost?'<span class="task-cost-pill">'+esc(cost)+'</span>':''
-  return triageRow(t,button('task','<span class="task-top"><strong>'+esc(title)+'</strong>'+(state.newIds?.has(t.id)?'<b class="new-item">新</b>':'')+'<time title="记录更新于 '+full(t.updatedAt)+'">更新 <span data-age="'+t.updatedAt+'">'+age(t.updatedAt)+'</span></time></span>'+
-  '<span class="task-bot">'+phaseBadge(t,f)+staleTag+'<span class="task-value" data-daily-title="'+esc(t.id)+'" data-fallback="'+esc(tail||t.actor.name)+'">'+esc(tail||t.actor.name)+'</span>'+costTag+'</span>'+miniBar,
-  '','task-card'+(t.id===state.selected?' chosen':'')+(f.stale?' dusty':''),t.id,'aria-current="'+(t.id===state.selected?'true':'false')+'" title="'+esc(t.group+' / '+title+'　'+t.actor.name)+'"'),'rail-entry')
- }).join('')+(rows.length?'':empty('FolderSearch',personalView()&&triageOn()?Triage.emptyText():'没有匹配任务','试试其他关键词或恢复全部。',button('clearSearch','清除筛选','','plain')))
+  const cost=compactCharge(t,f)
+  const costTag=cost?'<span class="task-cost-pill" data-cost-for="'+esc(t.id)+'">'+esc(cost)+'</span>':''
+  return triageRow(t,button('task','<span class="task-top"><strong>'+esc(title)+'</strong>'+(state.newIds?.has(t.id)?'<b class="new-item">新</b>':'')+'<time title="记录更新于 '+full(t.updatedAt)+'"><span data-age="'+t.updatedAt+'">'+age(t.updatedAt)+'</span></time></span>'+
+  '<span class="task-bot">'+phaseBadge(t,f)+staleTag+'<span class="task-value" data-daily-title="'+esc(t.id)+'" data-fallback="'+esc(tail||t.actor.name)+'">'+esc(tail||t.actor.name)+'</span>'+costTag+'</span>'+findHint(cue)+miniBar,
+  '','task-card'+(t.id===state.selected?' chosen':'')+(f.stale?' dusty':''),t.id,(cue?'data-found="'+esc(cue)+'" ':'')+'tabindex="'+(t===entry?'0':'-1')+'" aria-current="'+(t.id===state.selected?'true':'false')+'" title="'+esc(t.group+' / '+title+'　'+t.actor.name)+'"'),'rail-entry',t===entry)
+ }).join('')
 }
 function selectedSequence(){
  const list=visibleTasks()
@@ -153,14 +270,72 @@ function selectedSequence(){
 }
 function taskRibbonMarkup(list){
  if(!list.length)return ''
- return '<div class="task-ribbon" aria-label="快捷任务切换带">'+list.map(t=>{
+ const entry=Math.max(0,list.findIndex(t=>t.id===state.selected))
+ return '<div class="task-ribbon" role="toolbar" aria-label="快捷任务切换带">'+list.map((t,i)=>{
   const {tone,label}=phaseStatus(t)
-  return button('task','<i aria-hidden="true"></i><span>'+esc(t.title)+'</span>','','ribbon-pill p-'+tone+(t.id===state.selected?' on':''),t.id,'aria-label="'+esc(t.title+'，'+label)+'" data-lens="'+(t.id===state.selected?'tile-focus':'tile')+'" aria-current="'+(t.id===state.selected?'true':'false')+'"')
+  return button('task','<i aria-hidden="true"></i><span>'+esc(t.title)+'</span>','','ribbon-pill p-'+tone+(t.id===state.selected?' on':''),t.id,'tabindex="'+(i===entry?'0':'-1')+'" '+(sourceCard(t)?'data-ribbon-signal="'+esc(t.id)+'" ':'')+'data-status-tone="'+tone+'" aria-label="'+esc(t.title+'，'+label)+'" data-lens="'+(t.id===state.selected?'tile-focus':'tile')+'" aria-current="'+(t.id===state.selected?'true':'false')+'"')
  }).join('')+'</div>'
+}
+// The live ribbon and the swipe target share task ids. Reuse surfaces
+// only while the order and labels agree; never carry a signal across sources.
+function reuseRibbon(root,list,handoff){
+ const nodes=root?.children
+ if(!nodes||nodes.length!==list.length)return false
+ for(let i=0;i<list.length;i++){
+  const t=list[i],node=nodes[i]
+  if(node.dataset.value!==t.id||!handoff&&
+   (node.textContent!==t.title||!!node.dataset.ribbonSignal!==sourceCard(t)))return false
+ }
+ const entry=Math.max(0,list.findIndex(t=>t.id===state.selected))
+ for(let i=0;i<list.length;i++){
+  const t=list[i],node=nodes[i],selected=t.id===state.selected
+  const tab=i===entry?0:-1
+  if(node.tabIndex!==tab)node.tabIndex=tab
+  if(node.classList.contains('on')!==selected){
+   node.classList.toggle('on',selected)
+   node.dataset.lens=selected?'tile-focus':'tile'
+   node.setAttribute('aria-current',String(selected))
+  }
+  if(handoff)continue
+  const {tone,label}=phaseStatus(t),title=t.title+'，'+label
+  if(node.dataset.statusTone!==tone){
+   node.classList.replace('p-'+node.dataset.statusTone,'p-'+tone)
+   node.dataset.statusTone=tone
+  }
+  if(node.getAttribute('aria-label')!==title)node.setAttribute('aria-label',title)
+ }
+ return true
+}
+// Keep the scroll container as well as its button identities when some
+// other task moves. Recheck titles and source ownership, not just the id.
+function patchRibbon(root,list){
+ if(!root?.children.length||!list.length)return false
+ const before=new Map(Array.from(root.children,n=>[n.dataset.value,n]))
+ const keep=new Map(),fresh=[]
+ for(const t of list){
+  const n=before.get(t.id)
+  if(n&&n.textContent===t.title&&!!n.dataset.ribbonSignal===sourceCard(t))keep.set(t.id,n)
+  else fresh.push(t)
+ }
+ if(!keep.size)return false
+ if(fresh.length){
+  const doc=document.createElement('template')
+  doc.innerHTML=taskRibbonMarkup(fresh)
+  for(const n of doc.content.querySelectorAll('.ribbon-pill'))keep.set(n.dataset.value,n)
+ }
+ for(const [id,node] of before)if(keep.get(id)!==node)node.remove()
+ placeRows(root,root.firstElementChild,list,t=>keep.get(t.id))
+ return reuseRibbon(root,list,false)
+}
+function scopeButton(name,count){
+ const query=state.search?.trim(),action=query?'clearQuery':'clearSearch'
+ const label=query?'清除搜索':'显示全部',caption=query||name
+ const detail=(query?'搜索：':'')+caption+'，'+count+' / '+all().length+' 项'
+ return button(action,'<span>'+esc(caption)+'</span>'+icon('X',14),query?'Search':'','shelf-scope','','data-lens="tile" aria-label="'+label+'" title="'+esc(detail+' · '+label)+'"')
 }
 function styleLabel(key){
  const found=(typeof Ambient!=='undefined'?Ambient.STYLES:[]).find(([k])=>k===key)
- return found?found[1].split(' · ')[0]:key
+ return found?found[1].split(' · ').at(-1):key
 }
 function subjectLabel(key){
  const found=(typeof Ambient!=='undefined'?Ambient.SUBJECTS:[]).find(([k])=>k===key)
@@ -171,58 +346,68 @@ function asciiBadgeText(){
  const c=Ambient.getConfig()
  if(!c.asciiEnabled)return 'ASCII 已隐藏'
  const eff=Ambient.effective()
- return (c.style==='auto'?'随机 · ':'')+styleLabel(eff.style)+' · '+subjectLabel(eff.subject)
+ return styleLabel(eff.style)+' · '+subjectLabel(eff.subject)
 }
-function selection(){
- const handoff=!expanded.matches&&typeof Deck!=='undefined'&&Deck.swiping()
+function selection(quiet=false){
+ const bar=$('#phoneNav'),note=$('#selection')
+ if(expanded.matches||!task()){
+  if(bar.firstChild)bar.replaceChildren()
+  if(note.firstChild)note.replaceChildren()
+  return
+ }
+ const handoff=typeof Deck!=='undefined'&&Deck.swiping()
  const {list,index}=selectedSequence(),hidden=index<0
  const back=hidden?null:list[index-1],front=list[index+1],count=list.length
- const filtered=!!state.search||!['all','active'].includes(state.filter),several=count>1||hidden&&count
- const bar=$('#phoneNav')
- $('#selection').innerHTML=hidden||filtered&&!expanded.matches?'<div class="aside-note" data-lens="tile" data-tint="accent">'+(hidden?'当前任务不在筛选结果中。':'已筛选 '+count+' / '+all().length+' 项任务。')+button('clearSearch','显示全部','','plain')+'</div>':''
- const part=(t,dir)=>button('turn','<span>'+icon('ChevronRight',18)+'<span class="neighbour">'+(t?'<b>'+esc(t.title)+'</b>':'<b>'+(dir>0?'末项':'首项')+'</b>')+'</span></span>','','turn '+(dir>0?'forward':'back'),String(dir),'aria-label="'+(dir>0?'下一项':'上一项')+(t?'：'+esc(t.title):'')+'" title="'+(t?esc(t.title):'')+'"'+(t?'':' disabled'))
+ const filtered=!!state.search?.trim()||!['all','active'].includes(state.filter)
+ const several=count>1||hidden&&count>0
+ const elsewhere=hidden&&!count?otherGroups(normalized(state.search||'')):0
+ if(hidden){
+  const action=elsewhere?button('filter','查看其他组 '+elsewhere+' 项'+icon('ChevronRight',14),'','plain queue-more','all'):
+   state.search?button('clearQuery','清除搜索','','plain'):button('clearSearch','显示全部','','plain')
+  note.innerHTML='<div class="aside-note" data-lens="tile" data-tint="accent">'+(count?'当前详情不在列表中':'本组无匹配')+action+'</div>'
+ }else if(note.firstChild)note.replaceChildren()
+ const part=(t,dir)=>button('turn',icon('ChevronRight',21),'','turn '+(dir>0?'forward':'back'),String(dir),'aria-label="'+(dir>0?'下一项':'上一项')+(t?'：'+esc(t.title):'')+'" title="'+(t?esc(t.title):'')+'"'+(t?'':' disabled'))
  const top=Math.min(Math.max(0,index-3),Math.max(0,count-7))
  const dots=list.slice(top,top+7).map((t,j)=>'<i class="'+(j+top===index?'here':facts(t).blocked||['failed','blocked'].includes(t.phase)?'issue':'')+'"></i>').join('')
- const pager=button(expanded.matches?'jump':'drawer','<span class="pager-line">'+icon('List',15)+'<span>'+(count?(index>=0?(index+1)+' / '+count:'筛选 '+count):'列表')+'</span></span>'+(count>1&&!state.navigated?'<span class="swipe-tip">左右滑动</span>':count>1?'<span class="pips" aria-hidden="true">'+dots+'</span>':''),'','switcher','','aria-label="切换任务，'+(index>=0?'第 '+(index+1)+' 项，共 '+count+' 项':'已筛选 '+count+' 项')+'" title="打开任务列表"')
- const urgent=alertTasks().length
+ const filterName=({all:'全部',active:'进行',watch:'关注',done:'完成',later:'稍后',handled:'已处理',inbox:'待处理'})[state.filter]||'列表'
+ const groupName=state.search?.trim()?'搜索':filterName
+ const rank=count?'<span class="pager-group">'+groupName+'</span><span class="pager-rank">'+(index>=0?(index+1)+'<i>/</i>'+count:'筛选 '+count)+'</span>':'<span>列表</span>'
+ const pager=button('drawer','<span class="pager-line">'+icon('List',17)+rank+'</span>'+(count>1?'<span class="pips" aria-hidden="true">'+dots+'</span>':''),'','switcher','','aria-label="切换任务，'+(index>=0?'第 '+(index+1)+' 项，共 '+count+' 项':'已筛选 '+count+' 项')+'" title="打开任务列表"')
+ const urgent=alertCount()
  const fold='<div class="page-control '+(!several?'solo':'')+'" aria-label="切换任务" role="group" data-lens="dock">'+(several?part(back,-1):'')+pager+(several?part(front,1):'')+'</div>'
- const mobIndex='<div class="mobile-index">'+button('portfolio',state.filter==='active'?'进行 '+list.length+' 项':'全部 '+all().length+' 项','LayoutDashboard','ledger-open')+(urgent?button('alerts',urgent+' 项需关注','CircleAlert','alert-mobile'):'')+'</div>'+taskRibbonMarkup(list)
- const bookmark=button('returnTop','<strong>'+esc(task()?.title)+'</strong>'+phaseBadge(task())+icon('ChevronDown',16),'','bookmark','','aria-label="回到顶部：'+esc(task()?.title)+'" hidden')
+ const ribbon=bar.querySelector('.task-ribbon')
+ const park=quiet&&several&&!handoff?pinList(ribbon,true):null
+ const steadyRibbon=several&&(reuseRibbon(ribbon,list,handoff)||quiet&&!handoff&&patchRibbon(ribbon,list))
+ const reset=filtered&&(!hidden||elsewhere)?scopeButton(filterName,count):''
+ const attention=urgent?button('alerts',String(urgent),'CircleAlert','alert-mobile','','aria-label="'+urgent+' 项需要关注" title="需要关注"'):''
+ const mobIndex='<div class="mobile-index">'+attention+reset+'</div>'+(!several||steadyRibbon?'':taskRibbonMarkup(list))
+ const bookmark=button('returnTop','<strong>'+esc(task()?.title)+'</strong><span id="bookmarkOrigin">'+bookmarkContext()+'</span>'+phaseBadge(task())+icon('ChevronDown',16),'','bookmark','','aria-describedby="bookmarkOrigin" aria-label="回到顶部：'+esc(task()?.title)+'" hidden')
  bar.classList.toggle('no-neighbours',!several)
  const doc=document.createElement('template')
  doc.innerHTML=mobIndex+bookmark+fold
  const current=bar.querySelector('.page-control'),incoming=doc.content.querySelector('.page-control')
  const stable=current&&current.classList.contains('solo')===incoming.classList.contains('solo')
- if(!stable){bar.replaceChildren(doc.content);centerActiveRibbon();return}
+ if(!stable){
+  if(steadyRibbon)doc.content.querySelector('.mobile-index').after(ribbon)
+  bar.replaceChildren(doc.content);centerActiveRibbon();return
+ }
  const priorIndex=bar.querySelector('.mobile-index'),freshIndex=doc.content.querySelector('.mobile-index')
  if(!handoff||priorIndex?.textContent!==freshIndex?.textContent)priorIndex?.replaceWith(freshIndex)
- const oldRib=bar.querySelector('.task-ribbon'),newRib=doc.content.querySelector('.task-ribbon')
- if(oldRib&&newRib){
-  // Preserve mounted optical surfaces and horizontal position when only the active task changes.
-  const prior=[...oldRib.children],next=[...newRib.children]
-  if(prior.length===next.length&&prior.every((btn,i)=>btn.dataset.value===next[i].dataset.value&&btn.textContent===next[i].textContent)){
-   prior.forEach((btn,i)=>{
-    const fresh=next[i]
-    if(btn.ariaLabel!==fresh.ariaLabel)btn.ariaLabel=fresh.ariaLabel
-    if(btn.className===fresh.className)return
-    btn.className=fresh.className
-    btn.dataset.lens=fresh.dataset.lens
-    btn.setAttribute('aria-current',fresh.getAttribute('aria-current'))
-   })
-  }else oldRib.replaceWith(newRib)
- }else if(newRib)bar.querySelector('.mobile-index')?.after(newRib)
- else oldRib?.remove()
+ if(!steadyRibbon){
+  const next=doc.content.querySelector('.task-ribbon')
+  if(next&&ribbon)ribbon.replaceWith(next)
+  else if(next)bar.querySelector('.mobile-index')?.after(next)
+  else ribbon?.remove()
+ }
  bar.querySelector('.bookmark')?.replaceWith(doc.content.querySelector('.bookmark'))
  const oldPin=handoff?null:current.querySelector('.pips .here')?.getBoundingClientRect()
  const nextBtns=incoming.querySelectorAll('button')
  for(const [i,btn] of current.querySelectorAll('button').entries()){
-  const fresh=nextBtns[i],prior=btn.querySelector('.neighbour')?.textContent
+  const fresh=nextBtns[i]
   if(btn.outerHTML===fresh.outerHTML)continue
   for(const key of btn.getAttributeNames())if(!fresh.hasAttribute(key))btn.removeAttribute(key)
   for(const key of fresh.getAttributeNames())btn.setAttribute(key,fresh.getAttribute(key))
   btn.replaceChildren(...fresh.childNodes)
-  const name=btn.querySelector('.neighbour b')
-  if(name&&name.textContent!==prior)Motion.enter(name,btn.classList.contains('forward')?1:-1)
  }
  current.style.removeProperty('--drag');delete current.dataset.pull;Glass.mark(current)
  const pin=current.querySelector('.pips .here')
@@ -230,16 +415,58 @@ function selection(){
   const dx=oldPin.left-pin.getBoundingClientRect().left
   if(Math.abs(dx)>.2&&Math.abs(dx)<70)Motion.animate(pin,[{transform:'translateX('+dx+'px) scaleX(.5)'},{transform:'translateX(0) scaleX(1)'}],235)
  }
- if(!handoff){centerActiveRibbon();updateBookmark()}
+ if(!handoff){centerActiveRibbon(false,false,park);updateBookmark()}
 }
-function centerActiveRibbon(){
- const act=$('.task-ribbon .ribbon-pill.on')
- if(!act||expanded.matches)return
- const rail=act.parentElement
- if(!rail||rail.scrollWidth<=rail.clientWidth)return
- const slot=rail.getBoundingClientRect(),item=act.getBoundingClientRect()
- const left=item.left+item.width/2-slot.left-slot.width/2
- if(Math.abs(left)>.5)rail.scrollBy({left,behavior:Glass.reduced()?'instant':'smooth'})
+function centerActiveRibbon(snap=false,resizeOnly=false,park=null){
+ const rail=$('.task-ribbon')
+ if(!rail||expanded.matches)return
+ const width=rail.clientWidth,max=rail.scrollWidth-width,changed=rail._span!==width
+ if(resizeOnly&&!changed)return
+ if(rail._span===undefined)rail.addEventListener('scroll',ribbonEdge,{passive:true})
+ rail._span=width
+ ribbonEdge({target:rail})
+ const act=rail.querySelector('.ribbon-pill.on')
+ const same=rail._current===act
+ rail._current=act
+ if(park?.(rail)){ribbonEdge({target:rail});return}
+ // A new report does not own the user's manually scrolled strip.
+ if(!act||max<=0||same&&!changed&&!snap)return
+ const goal=ribbonGoal(rail.getBoundingClientRect(),act,rail.scrollLeft,max)
+ if(Math.abs(goal-rail.scrollLeft)>.75)rail.scrollTo({left:goal,behavior:snap||Glass.reduced()?'instant':'smooth'})
+}
+function ribbonEdge({target:r}){
+ const left=r.scrollLeft,max=r.scrollWidth-r.clientWidth
+ const leading=max>1&&left>1,trailing=max>1&&max-left>1
+ const fade=leading?(trailing?'both':'start'):(trailing?'end':'none')
+ if(r.dataset.fade!==fade)r.dataset.fade=fade
+}
+function ribbonGoal(slot,button,base,max){
+ const b=button.getBoundingClientRect()
+ return Math.max(0,Math.min(max,base+b.left-slot.left+(b.width-slot.width)/2))
+}
+function beginRibbonTrack(carry=false,landing=null){
+ const on=$('.task-ribbon .ribbon-pill.on')
+ const active=landing?[on?.previousElementSibling,on?.nextElementSibling].find(b=>b?.dataset.value===landing):on
+ const rail=active?.parentElement
+ if(!rail||expanded.matches)return null
+ const width=rail.clientWidth,max=rail.scrollWidth-width
+ if(max<=0)return null
+ // Take the three measurements once at horizontal lock. The body spring
+ // supplies a continuous position, including cancellation and a re-grab.
+ const base=rail.scrollLeft,slot=rail.getBoundingClientRect()
+ const prev=active.previousElementSibling,next=active.nextElementSibling
+ const middle=carry?ribbonGoal(slot,active,base,max):base
+ const before=prev?ribbonGoal(slot,prev,base,max):middle
+ const after=next?ribbonGoal(slot,next,base,max):middle
+ let last=Math.round(base)
+ return (offset,current=state.selected)=>{
+  if(!rail.isConnected)return
+  const origin=current===active.dataset.value?0:current===prev?.dataset.value?-1:current===next?.dataset.value?1:null
+  if(origin==null)return
+  const p=origin+offset
+  const value=Math.round(middle+Math.min(1,Math.abs(p))*((p<0?before:after)-middle))
+  if(last!==value)rail.scrollLeft=last=value
+ }
 }
 function updateBookmark(){
  const ribbon=$('.bookmark'),title=$('#hero h1')
@@ -251,19 +478,22 @@ function updateBookmark(){
 }
 let bookmarkFrame=0
 function requestBookmark(){
- if(!bookmarkFrame)bookmarkFrame=requestAnimationFrame(()=>{bookmarkFrame=0;updateBookmark()})
+ if(!expanded.matches&&!bookmarkFrame)bookmarkFrame=requestAnimationFrame(()=>{bookmarkFrame=0;updateBookmark()})
 }
 window.addEventListener('scroll',requestBookmark,{passive:true})
-window.addEventListener('resize',requestBookmark,{passive:true})
+window.addEventListener('resize',()=>{
+ requestBookmark()
+ if(!expanded.matches)requestAnimationFrame(()=>centerActiveRibbon(true,true))
+},{passive:true})
 
 /* Never hide genuine blocked/failed cause behind stale text! */
-function shortNote(t){
+function shortNote(t,brief=false){
  const f=facts(t),x=t.note||''
  if(f.unclosed)return t.phase==='accepted'?'内容已通过独立验收，但仍有资源未确认释放。':'任务已取消，仍未确认关联资源是否释放。'
  if(['blocked','failed'].includes(t.phase)||f.blocked){
   return x||f.blocked?.note||f.blocked?.name||logsFor(t)[0]?.text||'已报告异常，详情请核对记录。'
  }
- if(f.stale)return x?(x+'（上次为「'+phases[t.phase]+'」，超 '+duration(t.staleAfter)+' 未收到新确认）'):'上次记录为「'+phases[t.phase]+'」，超过 '+duration(t.staleAfter)+' 未收到新确认。'
+ if(f.stale&&!brief)return x?(x+'（上次为「'+phases[t.phase]+'」，超 '+duration(t.staleAfter)+' 未收到新确认）'):'上次记录为「'+phases[t.phase]+'」，超过 '+duration(t.staleAfter)+' 未收到新确认。'
  if(t.source==='monitor'&&t.actor.name==='活动记录'&&(!x||x.startsWith('来源标记'))){
   return ({running:'活动来源标记为进行中，尚未单独核实执行者状态。',unknown:'活动来源标记需要关注，实际卡点尚未核实。',review:'活动来源标记为已完成，尚未收到独立验收回执。'})[t.phase]||x
  }
@@ -279,9 +509,9 @@ function planText(t){
  if(f.unclosed)return '立即核对 '+f.outstanding.length+' 项资源的释放回执，未确认前不视为停费。'
  if(f.finished||t.phase==='cancelled')return t.next&&!['已记录验收回执。','无待处理事项。','已记录取消，不再追踪本次尝试。'].includes(t.next)?t.next:''
  if(t.group==='协作任务'&&t.id.startsWith('dot-')){
-  return ({'等待下一条有依据的检查点。':'等待下一次实证检查点，或进入「协作」主动追问。','等执行者确认，未收到回执前不当作已启动。':'等待执行者确认接单，未确认前不重复分派。','等待有依据的新状态。':'等待来源核实最新状态。','解除阻塞后核对恢复结果。':'阻塞解除后核对任务恢复检查点。','等待独立验收或本人确认。':'等待独立复核或本人签署确认。'})[t.next]||t.next||'尚未收到下一步安排。'
+  return ({'等待下一条有依据的检查点。':'等待下一次进展回报。','等执行者确认，未收到回执前不当作已启动。':'等待接单确认。','等待有依据的新状态。':'等待来源核实最新状态。','解除阻塞后核对恢复结果。':'核对恢复情况。','等待独立验收或本人确认。':'等待复核或本人确认。'})[t.next]||t.next||''
  }
- return t.next||'尚未收到下一步安排。'
+ return t.next||''
 }
 function nextTone(t){
  const f=facts(t)
@@ -296,49 +526,97 @@ function nextTone(t){
 const percent=(n,total)=>n==null||!total?null:100*n/total
 const barWidth=x=>(x===0||x===100?x:Math.min(99.9999,Math.max(.0001,x)).toFixed(4))+'%'
 function percentText(x){
- if(x>0&&x<.1)return '&lt;0.1%'
- if(x>99.99&&x<100)return '&gt;99.99%'
+ if(x>0&&x<.1)return '<0.1%'
+ if(x>99.99&&x<100)return '>99.99%'
  const scale=x>99.9?100:10
  return numFmt(Math.round(x*scale)/scale)+'%'
+}
+// The selected percentage belongs to one quantity only. Both lengths
+// remain anchored and the pending tail never becomes a save receipt.
+function progressFigures(t,reading){
+ const p=t.progress,f=facts(t),toggle=p.needsSave&&p.saved!=null&&p.made!=null&&!!p.total
+ const saved=reading==='saved'&&toggle,value=saved?p.saved:p.made,title=saved?'已保存':'已产出'
+ const count=numFmt(value)+(p.total?' / '+numFmt(p.total):'')
+ const share=percent(value,p.total),ratio=share==null?'':percentText(share)
+ const other=!p.needsSave?'':f.waitingForProof?'保存数量待确认':
+  (saved?'已产出 '+numFmt(p.made):'已保存 '+numFmt(p.saved))+' '+p.unit
+ const delta=f.needsSave?numFmt(p.made-p.saved)+' '+p.unit+'待保存':''
+ const gap=p.total?delta:'总量未知'+(delta?' · '+delta:'')
+ const text=toggle?[title+' '+count+' '+p.unit,ratio,other,gap].filter(Boolean).join('，'):''
+ const label=toggle?text+'，切换为'+(saved?'产出':'保存')+'口径':''
+ return {title,count,other,gap,ratio,toggle,text,label,mode:saved?'saved':'made',
+  tail:f.needsSave?p.made===p.total?'full':'open':f.waitingForProof?'unknown':''}
 }
 function progressLine(t){
  const p=t.progress
  if(!p)return ''
- const f=facts(t),toggle=p.needsSave&&p.saved!=null&&p.made!=null&&!!p.total
- const second=state.reading==='saved'&&toggle,value=second?p.saved:p.made,title=second?'已保存':'已产出'
- const madePct=percent(p.made,p.total),savedPct=percent(p.saved,p.total)
- const primary=p.needsSave?savedPct:madePct
- const proportion=second?savedPct:madePct
- const other=p.needsSave?'<span class="subcount">'+(second?'已产出 '+numFmt(p.made):'已保存 '+numFmt(p.saved))+' '+esc(p.unit)+'</span>':''
- const pct=proportion===null?'':('<span class="digit">'+percentText(proportion)+'</span>')
- const meter=madePct===null?'':'<span class="meter" aria-hidden="true"><i class="bar-made" style="width:'+barWidth(madePct)+'"></i>'+(primary===null?'':'<i class="bar-primary" style="width:'+barWidth(primary)+'"></i>')+'</span>'
- const info='<span class="bar-read"><span class="readout">'+title+' <strong>'+numFmt(value)+(p.total?' / '+numFmt(p.total):'')+'</strong> '+esc(p.unit)+'</span>'+pct+other+(toggle?'<span class="toggle-hint">按'+(second?'产出':'保存')+'看</span>':'')+'</span>'+meter
- const gap=f.needsSave?'尚有 '+numFmt(p.made-p.saved)+' '+esc(p.unit)+' 已产出待落盘保存':f.waitingForProof?'尚未确认保存数量':!p.total?'总量未提供（不估算百分比）':''
- return '<div class="kpis">'+(toggle?button('reading',info,'','gauge','','aria-label="按'+title+'查看，点击切换为'+(second?'产出':'保存')+'口径"'):'<div class="countbar">'+info+'</div>')+(gap?'<small>'+gap+'</small>':'')+'</div>'
+ const {title,count,other,gap,ratio,toggle,label,mode,tail}=progressFigures(t,state.reading)
+ const made=percent(p.made,p.total),primary=p.needsSave?percent(p.saved,p.total):made
+ const hint=toggle?'<span class="toggle-hint">'+icon('Repeat2',15)+'</span>':''
+ const sub=other?'<span class="subcount">'+esc(other)+hint+'</span>':''
+ const note=sub||gap?'<span class="measure-caption">'+sub+(gap?'<small>'+esc(gap)+'</small>':'')+'</span>':''
+ const pct=ratio?'<span class="digit">'+esc(ratio)+'</span>':''
+ const divisions=p.total>=6&&p.total<=96?p.total:0
+ const meter=made===null?'':'<span class="meter'+(divisions?' segmented':'')+'" '+(divisions?'style="--units:'+divisions+'" ':'')+'aria-hidden="true"><i class="bar-made" style="width:'+barWidth(made)+'"></i>'+(primary===null?'':'<i class="bar-primary" style="width:'+barWidth(primary)+'"></i>')+'</span>'
+ const reading=p.made===null?'产出未知'+(p.total?' · 共 '+numFmt(p.total)+' '+esc(p.unit):''):title+' <strong>'+count+'</strong> '+esc(p.unit)
+ const info='<span class="bar-read"><span class="readout">'+reading+'</span>'+pct+'</span>'+meter+note
+ return '<div class="kpis" data-reading="'+mode+'" data-tail="'+tail+'">'+(toggle?button('reading',info,'','gauge','','aria-label="'+esc(label)+'"'):'<div class="countbar">'+info+'</div>')+'</div>'
+}
+function switchReading(t,block){
+ if(!t?.progress||!block)return ''
+ const f=progressFigures(t,block.dataset.reading==='made'?'saved':'made')
+ if(!f.toggle)return ''
+ const gauge=block.querySelector('.gauge')
+ if(!gauge)return ''
+ // Changing the reading should not replace the button the user is on,
+ // restart an in-flight count transition, or move the screen reader.
+ block.dataset.reading=state.reading=f.mode
+ block.querySelector('.readout').firstChild.data=f.title+' '
+ block.querySelector('.readout strong').textContent=f.count
+ block.querySelector('.subcount').firstChild.data=f.other
+ block.querySelector('.digit').textContent=f.ratio
+ gauge.setAttribute('aria-label',f.label)
+ return f.text
 }
 const taskDay=new Intl.DateTimeFormat('zh-CN',{...dtZone,dateStyle:'short'})
-const confirmation=t=>t.confirmedAt?when(t.confirmedAt,true):'尚未确认'
-function taskTimes(t){
+function recordSignals(t){
+ const daily=sourceCard(t)&&typeof Collab!=='undefined'&&Collab.signal?.(t)
+ return {progress:daily?daily.progress:t.progressAt,check:daily?daily.check:t.confirmedAt}
+}
+const confirmation=t=>{
+ const at=sourceCard(t)?recordSignals(t).check:t.confirmedAt
+ return at?when(at,true):'尚未确认'
+}
+function taskTimes(t,aged=false){
  const today=taskDay.format(now())
  const stamp=x=>when(x,taskDay.format(Date.parse(x))!==today)
  if(sourceCard(t)){
   // A grant has its own per-attempt clocks. A passive record date is never either one.
-  const r=typeof Collab!=='undefined'&&Collab.signal?.(t)
+  const {progress,check}=recordSignals(t)
   const read=x=>x?stamp(x):'暂无'
-  return '<span>上次确认进展 '+read(r?r.progress:t.progressAt)+'</span><span>上次检查 '+read(r?r.check:t.confirmedAt)+'</span>'
+  return '<span>上次确认进展 '+read(progress)+'</span><span>上次检查 '+read(check)+'</span>'
  }
- const verified=t.confirmedAt?'确认于 '+stamp(t.confirmedAt):'尚未确认'
+ const proof=t.phase==='accepted'&&t.acceptance&&t.evidence?.find(e=>e.id===t.acceptance.proofId)
+ const verified=t.confirmedAt?'确认于 '+stamp(t.confirmedAt):proof?.at?'验收于 '+stamp(proof.at):aged?'':'状态未确认'
  const detail=t.confirmedAt===t.updatedAt?'<span data-age="'+t.confirmedAt+'">'+age(t.confirmedAt)+'</span>':'记录更新于 '+stamp(t.updatedAt)
- return '<span>'+verified+'</span> <span>· '+detail+'</span>'
+ return (verified?'<span>'+verified+'</span> ':'')+'<span>'+detail+'</span>'
 }
 function leadMarkup(t){
  const f=facts(t),inHistory=state.mode==='file'||(state.mode==='live'&&(state.link!=='ok'||state.pause||!!state.pending))
- const next=planText(t),note=shortNote(t)
+ const next=planText(t),note=shortNote(t,true)
  const important=['blocked','failed'].includes(t.phase)||f.blocked
  const issue=f.blocked&&t.note&&f.blocked.note!==t.note?'<small class="block-detail">'+esc(f.blocked.name+(f.blocked.note?' · '+f.blocked.note:''))+'</small>':''
- const stalePill=f.stale?'<span class="stale-pill">'+icon('Clock3',13)+'超 '+duration(t.staleAfter)+' 未确认</span>':''
- const meta='<div class="hero-meta">'+phaseBadge(t,f)+stalePill+'<span class="live-history" '+(inHistory?'':'hidden')+'>非实时快照</span><span class="confirmed"'+(sourceCard(t)?' data-live-times="'+esc(t.id)+'"':'')+'>'+taskTimes(t)+'</span>'+(triageOn()?Triage.controls(t):'')+'</div>'
- const title='<h1>'+esc(t.title)+'</h1>'
+ // Age belongs beside the dated evidence, not repeated in the headline,
+ // the update itself and the status chip. Keep original failures in view.
+ const previous=sourceCard(t)?'任务记录 · ':important?'':'上次'+phases[t.phase]+' · '
+ const stalePill=f.stale?'<span class="stale-pill">'+icon('Clock3',13)+'<span>'+previous+'超 '+duration(t.staleAfter)+(sourceCard(t)?' 未收到新确认':' 未确认')+'</span></span>':''
+ const clocks=stalePill+'<span class="confirmed"'+(sourceCard(t)?' data-live-times="'+esc(t.id)+'"':'')+'>'+taskTimes(t,f.stale)+'</span>'
+ const meta='<div class="hero-meta">'+phaseBadge(t,f)+'<span class="live-history" '+(inHistory?'':'hidden')+'>历史快照</span>'+(triageOn()?Triage.controls(t):'')+'</div>' 
+ // Keep 第 2 卷 together when balancing multi-line headlines. Do not
+ // substitute spaces: selecting and copying must preserve the source.
+ const label=esc(t.title).replace(/第 ?(?:[0-9０-９]{1,3}|[一二三四五六七八九十百两]{1,2}) ?[卷册期部集篇章段节课页组项批天周轮次季版]/gu,'<span class="ordinal">$&</span>')
+ const title='<h1>'+label+'</h1>'
+ const signature=typeof Imprint==='undefined'?'':Imprint(t)
  const desc=note?'<p class="summary'+(important?' urgent':'')+'">'+esc(note)+'</p>':''
  const tone=nextTone(t)
  const action=next
@@ -346,7 +624,7 @@ function leadMarkup(t){
   :!f.ended?'':'<div class="next finished"><b>'+icon(t.phase==='cancelled'?'Square':'CircleCheck',15)+(t.phase==='cancelled'?'已结束':'已验收')+'</b><span>'+esc(t.phase==='cancelled'?'本次尝试已取消。':t.acceptance.by+' 已确认'+(t.resources.some(r=>r.mustRelease)?'，所需资源已释放。':'。'))+'</span></div>'
  const opened=state.unfolded.has(t.id)
  const unfold=button('unfold',opened?'收起全文':'展开全文','ChevronDown','plain unfold','','aria-expanded="'+opened+'" aria-controls="briefBody" '+(opened?'':'hidden'))
- return '<article class="brief hero-glass" data-lens="card" data-phase="'+t.phase+'" data-unfolded="'+opened+'"><div class="hero-content" id="briefBody">'+meta+title+desc+issue+action+unfold+focusFacts(t)+progressLine(t)+questionAction(t)+'</div></article>'
+ return '<article class="brief hero-glass" data-lens="card" data-phase="'+t.phase+'" data-unfolded="'+opened+'">'+signature+'<div class="hero-content" id="briefBody">'+meta+title+desc+issue+action+unfold+progressLine(t)+'<div class="colophon">'+focusFacts(t)+clocks+'</div></div></article>'
 }
 function fitBrief(){
  const control=$('#hero .unfold')
@@ -360,7 +638,7 @@ function hero(t,reused=false){
  }
  const lbl=$('.desk-art-cycle i');if(lbl)lbl.textContent=asciiBadgeText()
  if(typeof Studio!=='undefined'&&Studio.isOpen())Studio.syncLiveReadout()
- if(!reused){fitBrief();requestBookmark()}
+ if(!reused&&(typeof Deck==='undefined'||!Deck.swiping())){fitBrief();requestBookmark()}
 }
 let fitRaf=0
 const fitObserver=new ResizeObserver(()=>{if(!fitRaf)fitRaf=requestAnimationFrame(()=>{fitRaf=0;fitBrief()})})
@@ -372,36 +650,106 @@ function resourceLine(r,t){
  return '<div class="res-line">'+icon('Server',15)+'<span>'+esc(r.name)+'</span><b>'+esc(resourceStates[r.state])+(stale?' · 过旧':'')+'</b><span class="price">'+(r.state==='released'?'曾为 ':'')+rate+'</span></div>'
 }
 function duration(seconds){return seconds%3600===0?seconds/3600+' 小时':seconds%60===0?seconds/60+' 分钟':seconds+' 秒'}
-function runnerBlock(a){
- return '<div class="who"><div class="mono-mark">'+esc([...a.name][0])+'</div><div><strong>'+esc(a.name)+'</strong><small>'+esc(a.role||'执行者')+'</small></div></div>'+
- keyValue('要求模型',esc(a.requested||'未指定'))+keyValue('实证模型',a.confirmed?'<b>'+esc(a.confirmed)+'</b>':'<span class="muted">未证实</span>')+
- (a.proof?keyValue('依据',esc(sources[a.proof.source])+' · '+when(a.proof.at,true)):'')
+function runnerBlock(a,attempt=0,unassigned=false){
+ const same=!!a.confirmed&&a.requested===a.confirmed
+ const role=[unassigned?a.name:'',a.role,attempt?'第 '+attempt+' 次':''].filter(Boolean).map(esc).join(' · ')
+ const who=unassigned?'执行者待确认':a.name
+ const title='<div class="run-id"><span class="run-sign" aria-hidden="true">'+(unassigned?icon('UserRound',20):esc([...who][0]))+'</span>'+
+  '<div><strong>'+esc(who)+'</strong>'+(role?'<small>'+role+'</small>':'')+'</div></div>'
+ const line=(label,text)=>'<div><dt>'+label+'</dt><dd>'+text+'</dd></div>'
+ const actual=a.confirmed?'<b>'+esc(a.confirmed)+'</b>':'<span class="muted">未证实</span>'
+ const proof=a.proof?'<div class="run-proof">'+icon('BadgeCheck',16)+'<span>'+esc(sources[a.proof.source])+'</span>'+when(a.proof.at,true)+'</div>':''
+ const desired=same?'':line('要求模型',esc(a.requested||'未指定'))
+ const observed=line('实证模型'+(same?'<span>与要求一致</span>':''),actual)
+ return title+'<div class="run-model" data-lens="tile"><dl>'+observed+desired+'</dl>'+proof+'</div>'
+}
+const staleStep=(t,s,taskStale)=>(now()-Date.parse(s.updatedAt)>t.staleAfter*1000||taskStale)&&!['accepted','cancelled','requested'].includes(s.phase)
+const stepBadge=(s,long)=>badge(long?'review':s.phase,long?phases[s.phase]+' · 已过期':undefined)
+function syncStepAge(t){
+ if(!t.steps.length)return
+ const byId=new Map(t.steps.map(s=>[s.id,s])),aged=facts(t).stale
+ for(const el of $$('#viewPanel .chain .step')){
+  const s=byId.get(el.dataset.value);if(!s)continue
+  const long=staleStep(t,s,aged)
+  if(long===el.classList.contains('is-stale'))continue
+  el.classList.toggle('is-stale',long)
+  const tag=el.querySelector('.step-top .tag');if(tag)tag.outerHTML=stepBadge(s,long)
+ }
 }
 function chain(t){
  const map=new Map(t.steps.map(s=>[s.id,s.name]))
  const taskStale=facts(t).stale
  let steps=t.steps.map(s=>{
   const dependencies=s.depends.map(id=>map.get(id)).join('、')
-  const long=(now()-Date.parse(s.updatedAt)>t.staleAfter*1000||taskStale)&&!['accepted','cancelled','requested'].includes(s.phase)
-  return button('step','<span class="node '+s.phase+'">'+icon(phaseGlyph[s.phase],15)+'</span><span class="step-main"><span class="step-top"><strong>'+esc(s.name)+'</strong>'+badge(long?'review':s.phase,long?phases[s.phase]+' · 已过期':undefined)+'</span>'+
+  const long=staleStep(t,s,taskStale)
+  return button('step','<span class="node '+s.phase+'">'+icon(phaseGlyph[s.phase],15)+'</span><span class="step-main"><span class="step-top"><strong>'+esc(s.name)+'</strong>'+stepBadge(s,long)+'</span>'+
   '<span class="step-meta">'+esc(s.actor.name)+(s.attempt>1?' · 第 '+s.attempt+' 次':'')+' · '+clock(s.updatedAt)+'</span>'+
   (s.note?'<span class="step-note">'+esc(s.note)+'</span>':'')+(dependencies?'<span class="deps">'+icon('GitBranch',13)+'依赖 '+esc(dependencies)+'</span>':'')+'</span>'+icon('ChevronRight',15),'','step'+(long?' is-stale':''),s.id,'data-glass-item')
  }).join('')
  return '<section class="sheet chain" data-lens="sheet">'+heading('执行步骤',t.steps.length)+
  (steps?'<div class="steps">'+steps+'</div>':empty('GitGraph','没有分步记录','此任务仅有整体状态。'))+'</section>'
 }
-function resources(t){
- return '<section class="sheet resources" data-lens="sheet">'+heading('资源与费用',t.resources.length)+
- (t.resources.length?t.resources.map(r=>{
-  const historic=now()-Date.parse(r.at)>t.staleAfter*1000&&r.state!=='released'
-  return '<div class="resource"><div class="resource-name">'+icon('Cpu',15)+'<strong>'+esc(r.name)+'</strong><span class="'+(r.state==='active'?'occupied':'')+'">'+esc(resourceStates[r.state])+'</span></div>'+
-  keyValue(r.state==='released'||historic?'历史费率':'记录费率',r.rate!==null?numFmt(r.rate)+' '+esc(r.unit)+'/时':'未知')+
-  keyValue('累计用量',r.used===null?'未知，未估算':numFmt(r.used)+' '+esc(r.unit))+
-  keyValue('状态依据',esc(sources[r.source])+' · '+when(r.at,true))+
-  (historic?'<p class="footnote caution">资源状态已过期，当前是否仍在计费未确认。</p>':'')+
-  (r.state==='released'?'<p class="footnote">释放回执不等于最终账单。</p>':r.mustRelease?'<p class="footnote caution">仍需确认释放，不视为已停费。</p>':'')+'</div>'
- }).join(''):'<p class="muted inset">未接入资源记录，不代表费用为零。</p>')+'</section>'
+function resourceRows(t,f=facts(t)){
+ if(!t.resources.length)return '<p class="muted inset">暂无资源记录</p>'
+ const meter=(title,value,unit='')=>'<div><dt>'+title+'</dt><dd>'+value+(unit?'<small>'+unit+'</small>':'')+'</dd></div>'
+ const chunks=t.resources.map(r=>{
+  const historic=historicResource(r,t,f),closed=r.state==='released'
+  const status=historic?(r.state==='active'?'曾占用 · 待核对':'状态待核对'):resourceStates[r.state]
+  const alert=r.mustRelease&&!closed
+  const caption=historic?'当前占用与费用待核实。':closed?'释放时间以回执为准，费用以账单为准。':
+   alert&&r.state==='releasing'?'尚未收到释放回执。':alert&&r.state!=='pending'?'仍需核实释放回执。':''
+  return '<article class="resource" data-read-key="r:'+esc(r.id)+'" data-res-tone="'+(closed?'closed':historic?'previous':r.state)+'">'+
+   '<div class="resource-name">'+icon('Cpu',17)+'<strong>'+esc(r.name)+'</strong><span>'+esc(status)+'</span></div>'+
+   '<dl class="charge-amounts">'+meter(closed||historic?'历史费率':'记录费率',numFmt(r.rate),r.rate==null?'':esc(r.unit)+'/时')+
+   meter('累计用量',numFmt(r.used),r.used==null?'':esc(r.unit))+'</dl>'+
+   '<div class="charge-at">'+esc(sources[r.source])+' · '+when(r.at,true)+'</div>'+
+   (caption?'<p class="footnote'+(closed?'':' caution')+'">'+caption+'</p>':'')+'</article>'
+ })
+ return chunks.join('')
 }
+const resourceSafety=(t,f)=>t.resources.map(r=>Number(historicResource(r,t,f))).join('')
+function chargeBox(t){
+ const f=facts(t)
+ return '<div class="charge-box" data-charge-key="'+esc(t.id)+'" data-res-reading="'+resourceSafety(t,f)+'">'+resourceRows(t,f)+'</div>'
+}
+function resources(t){
+ return '<section class="sheet resources" data-lens="sheet">'+heading('资源与费用',t.resources.length)+chargeBox(t)+'</section>'
+}
+function peekResources(){
+ const t=task();if(!t?.resources.length)return
+ dialog('资源与费用','<p class="charge-task">'+esc(t.title)+'</p>'+chargeBox(t),'resource')
+ popup.classList.add('slip')
+}
+function syncResources(){
+ if(state.modal==='portfolio')refreshPortfolio()
+ // The separate shelf can show many paid jobs while the selected
+ // task is local. Update only existing labels, never replace a row.
+ const costs=$$('#tasks [data-cost-for]')
+ if(costs.length){
+  const byId=new Map(all().map(t=>[t.id,t]))
+  for(const label of costs){
+   const row=byId.get(label.dataset.costFor)
+   if(!row)continue
+   const caption=compactCharge(row)
+   if(label.textContent!==caption)label.textContent=caption
+  }
+ }
+ const t=task()
+ if(!t?.resources?.length)return
+ const f=facts(t),stamp=resourceSafety(t,f)
+ const label=$('#hero [data-charge-label]')
+ if(label&&label.dataset.chargeLabel===t.id){
+  const s=resourceSignal(t,false,f)
+  if(s!==label.textContent){label.textContent=s;label.closest('button')?.setAttribute('aria-label','查看资源证据：'+s)}
+ }
+ if(state.view!=='evidence'&&state.modal!=='resource')return
+ for(const box of $$('#viewPanel .charge-box,#popup .charge-box')){
+  if(box.dataset.chargeKey!==t.id||box.dataset.resReading===stamp)continue
+  box.dataset.resReading=stamp
+  box.innerHTML=resourceRows(t,f)
+ }
+}
+
 function notes(t){
  const f=facts(t),p=t.progress
  const calls=[['产出',p?p.total!==null?numFmt(p.made)+' / '+numFmt(p.total)+' '+esc(p.unit):numFmt(p.made)+' '+esc(p.unit)+' · 总量未知':'无计数'],
@@ -410,59 +758,177 @@ function notes(t){
  ['资源回收',t.resources.length?f.outstanding.length?'仍有 '+f.outstanding.length+' 项待确认':t.resources.some(r=>r.mustRelease)?'已确认释放':'无回收要求':'未接入']]
  return '<section class="sheet receipts" data-lens="sheet">'+heading('交付核对')+calls.map(x=>keyValue(...x)).join('')+
  '<div class="receipt-foot '+(f.finished?'ok':'')+'">'+icon(f.finished?'CheckCheck':'CircleDashed',16)+(f.finished?(t.resources.some(r=>r.mustRelease)?'已验收，所需回收已确认':'内容已验收，无已声明的回收要求'):f.unclosed?(t.phase==='accepted'?'已验收，资源待释放':'已取消，资源待确认'):'尚未满足完整交付条件')+'</div></section>'+
- '<section class="sheet proofs" data-lens="sheet">'+heading('证据链',t.evidence.length)+(t.evidence.length?t.evidence.map(e=>'<div class="proof" data-glass-item>'+icon('FileCheck2',16)+'<div><strong>'+esc(e.label)+'</strong><p>'+esc(e.detail)+'</p><small>'+esc(sources[e.source])+' · '+when(e.at,true)+'</small></div>'+button('proof','','ScanLine','ib inspect',e.id,'aria-label="核对证据 '+esc(e.label)+'"')+'</div>').join(''):empty('FileClock','暂无可核对证据','未接入不代表任务已失败。'))+'</section>'+resources(t)
+ '<section class="sheet proofs" data-lens="sheet">'+heading('证据链',t.evidence.length)+(t.evidence.length?t.evidence.map(e=>'<div class="proof" data-read-key="e:'+esc(e.id)+'" data-glass-item>'+icon('FileCheck2',16)+'<div><strong>'+esc(e.label)+'</strong><p>'+esc(e.detail)+'</p><small>'+esc(sources[e.source])+' · '+when(e.at,true)+'</small></div>'+button('proof','','ScanLine','ib inspect',e.id,'aria-label="核对证据 '+esc(e.label)+'"')+'</div>').join(''):empty('FileClock','暂无可核对证据','未接入不代表任务已失败。'))+'</section>'+resources(t)
 }
-function actorPanel(t){return '<section class="sheet actor" data-lens="sheet">'+heading(t.source==='monitor'&&t.actor.name==='活动记录'?'记录来源':'执行者')+runnerBlock(t.actor)+
- keyValue('来自',esc(sources[t.source]))+keyValue('任务类别',esc(t.group))+keyValue('尝试次数','第 '+t.attempt+' 次')+keyValue('最近记录',when(t.updatedAt,true))+(t.progressAt?keyValue('最近实质进展',when(t.progressAt,true)):'')+keyValue('最近核对心跳',confirmation(t))+keyValue('过期判定阈值',duration(t.staleAfter))+(t.note?keyValue('原始说明',esc(t.note)):'')+(t.next?keyValue('原定计划',esc(t.next)):'')+keyValue('任务代号','<code>'+esc(t.id)+'</code>')+'</section>'}
+function actorPanel(t){
+ const live=sourceCard(t),{progress,check}=recordSignals(t),source=t.source==='monitor'&&t.actor.name==='活动记录'
+ const separate=live||!!progress
+ const movement=separate?keyValue('上次确认进展',progress?when(progress,true):'暂无'):keyValue('最近记录',when(t.updatedAt,true))
+ const checked=keyValue(live?'上次检查':'上次状态确认',check?when(check,true):'尚未确认')
+ const more=keyValue('任务类别',esc(t.group))+(separate?keyValue('最近记录',when(t.updatedAt,true)):'')+
+  keyValue('过期阈值',duration(t.staleAfter))+
+  (t.note||t.next?'<div class="run-copy">'+(t.note?keyValue('原始说明',esc(t.note)):'')+(t.next?keyValue('原定计划',esc(t.next)):'')+'</div>':'')+
+  keyValue('任务代号','<code>'+esc(t.id)+'</code>')
+ return '<section class="run-profile" aria-label="执行者与模型">'+runnerBlock(t.actor,t.attempt,source)+
+  '<div class="run-times">'+movement+checked+'</div><details class="run-origin">'+
+  '<summary><b>'+(t.note||t.next?'来源与原文':'来源与代号')+'</b><span>'+esc(sources[t.source])+'</span>'+icon('ChevronDown',16)+'</summary>'+
+  '<div class="run-text">'+more+'</div></details></section>'
+}
+// Many delegated jobs begin with one receipt identical to the lead. Keep the
+// action, poll status and provenance; the byline already opens the full actor.
+function logFacets(f=state.logs){
+ return !!(f&&(f.q?.trim()||f.source||f.kind||f.step||f.actor||f.try))
+}
+function isLeadReceipt(t,rows){
+ if(state.view!=='overview'||rows.length!==1||rows[0].attempt!==t.attempt||logFacets()||state.logs?.panel||state.logs?.open)return false
+ const label=shortNote(t),raw=rows[0].text
+ return raw===label||(raw===t.note&&label.startsWith(raw))
+}
+function recordByline(e){
+ const source=sources[e.source]
+ return esc(e.actor===source?source:e.actor+' · '+source)
+}
+function briefReceipt(t,e,pol){
+ const stamp=when(e.at,taskDay.format(Date.parse(e.at))!==taskDay.format(now()))
+ const raw=button('ticket','<b>原始回报</b><span>'+esc(kinds[e.kind])+' · '+stamp+'</span>'+icon('ChevronRight',15),
+  eventGlyph[e.kind],'receipt-line',eventKey(e),'data-event-kind="'+esc(e.kind)+'" aria-label="查看 '+esc(clock(e.at))+' 的记录详情"')
+ const who=e.actor!==t.actor.name||e.source!==t.source?keyValue('回报来自',recordByline(e)):''
+ const model=t.actor.requested&&t.actor.requested!==t.actor.confirmed
+  ?keyValue('要求模型',esc(t.actor.requested)+' · 实际'+(t.actor.confirmed?' '+esc(t.actor.confirmed):'待核实')):''
+ const attempt=t.attempt>1?keyValue('本次执行','第 '+t.attempt+' 次'):''
+ const update=t.updatedAt!==e.at?keyValue('记录更新',when(t.updatedAt,true)):''
+ const poll=pol?'<div class="receipt-line">'+icon('Clock3',16)+'<b>定时巡检</b><span data-policy-summary>'+esc(Collab.dailySummary(t))+'</span></div>':''
+ return '<section class="sheet receipt-brief" data-lens="sheet" aria-label="回报与核查">'+
+  '<div id="eventList"><div data-event="'+esc(eventKey(e))+'">'+raw+'</div></div>'+
+  who+model+attempt+update+poll+'</section>'
+}
 function summaryView(t){
- const haveSteps=t.steps.length>0
+ const haveSteps=t.steps.length>0,pol=typeof Collab!=='undefined'?Collab.policyFor(t.id):null
+ if(!haveSteps){
+  const rows=logsFor(t)
+  if(isLeadReceipt(t,rows))return briefReceipt(t,rows[0],pol)
+ }
  const first=haveSteps?chain(t):''
  const runner=t.source==='monitor'&&t.actor.name==='活动记录'
   ?'<p class="muted inset">活动来源只提供任务状态，尚未确认具体执行者。</p>'
   :'<div class="mini-owner"><b>'+esc(t.actor.name)+'</b><span>'+esc(t.actor.role)+(t.attempt>1?' · 第 '+t.attempt+' 次':'')+'</span></div>'+
+   (t.actor.requested&&t.actor.requested!==t.actor.confirmed?keyValue('要求模型',esc(t.actor.requested)):'')+
    (t.actor.requested||t.actor.confirmed?keyValue('实际模型',esc(t.actor.confirmed||'待实证')):'')
- const pol=typeof Collab!=='undefined'?Collab.policyFor(t.id):null
  const actor='<section class="sheet actor" data-lens="sheet">'+heading('执行信息','',button('owner','详情'+icon('ChevronRight',14),'','plain tail'))+runner+
-  keyValue('确认时刻',confirmation(t))+keyValue('记录更新',when(t.updatedAt,true))+
+  (sourceCard(t)?'':keyValue('确认时刻',confirmation(t)))+keyValue('记录更新',when(t.updatedAt,true))+
   (pol?keyValue('定时巡检',"<span data-policy-summary>"+esc(Collab.dailySummary(t))+"</span>"):'')+'</section>'
- return '<div class="grid"><div>'+first+logPanel(t)+'</div><div class="facts-rail">'+actor+'</div></div>'
+ return '<div class="grid dispatch-grid"><div class="facts-rail">'+first+actor+'</div>'+logPanel(t)+'</div>'
 }
+const receiptDate=new Intl.DateTimeFormat('zh-CN',{...dtZone,year:'numeric',month:'short',day:'numeric'})
 function eventRows(rows){
- return rows.length?'<ol class="timeline">'+rows.map(e=>'<li data-event="'+esc(eventKey(e))+'" data-glass-item><span class="event-pin k-'+e.kind+'">'+icon(eventGlyph[e.kind],15)+'</span><div><div class="event-title"><b>'+esc(kinds[e.kind])+'</b><span>'+esc(e.actor)+' · '+esc(sources[e.source])+'</span>'+when(e.at,true)+'</div><p>'+esc(e.text)+'</p><span class="attempt">第 '+e.attempt+' 次尝试</span></div>'+button('ticket','','FileText','ib inspect',eventKey(e),'aria-label="查看 '+esc(clock(e.at))+' 的记录详情"')+'</li>').join('')+'</ol>':empty('History','没有匹配记录','仅显示采集到的事件，不是执行者的完整对话。',(state.view==='overview'||state.view==='history')?button('clearEvents','清除日志筛选','','plain'):'')
+ if(!rows.length)return ''
+ // Group adjacent records, not all records of one attempt: a delayed receipt
+ // may sit between retries. Repeat the stamp after a long screen of entries.
+ let previous='',run=0
+ const firstAttemptOnly=!(task()?.attempt>1)&&rows.every(e=>e.attempt===1)
+ return '<ol class="timeline" aria-label="记录，最新在前">'+rows.map(e=>{
+  const day=receiptDate.format(new Date(e.at)),group=day+' / '+e.attempt
+  const starts=group!==previous||run===8
+  if(starts){previous=group;run=0}
+  run++
+  const head=starts?'<div class="record-date"><time datetime="'+esc(e.at)+'">'+esc(day)+'</time>'+
+   (firstAttemptOnly?'':'<span>第 '+e.attempt+' 次尝试</span>')+'</div>':''
+  const detail=recordByline(e)
+  const title=esc(kinds[e.kind]),key=eventKey(e)
+  const line='<span class="event-pin k-'+e.kind+'">'+icon(eventGlyph[e.kind],15)+'</span>'+
+   '<b>'+title+'</b><span class="record-origin">'+detail+'</span>'+when(e.at)+icon('ChevronRight',14)
+  const attrs='aria-label="查看 '+esc(clock(e.at))+' 的记录详情" aria-description="'+esc(day)+'，第 '+e.attempt+' 次尝试，'+title+'，'+detail+'"'
+  return '<li data-glass-item>'+head+'<div class="record-body" data-event="'+esc(key)+'">'+
+   button('ticket',line,'','record-open',key,attrs)+'<p>'+esc(e.text)+'</p></div></li>'
+ }).join('')+'</ol>'
 }
-function logsFor(t){return state.data.events.filter(e=>e.taskId===t.id)}
+// Snapshots arrive as immutable arrays. Cache only by identity, never retain an old session.
+const receiptIndex=new WeakMap()
+function logsFor(t){
+ const events=state.data.events
+ let index=receiptIndex.get(events)
+ if(!index||index.length!==events.length){
+  index={length:events.length,groups:new Map()}
+  for(const e of events){
+   let group=index.groups.get(e.taskId)
+   if(!group)index.groups.set(e.taskId,group=[])
+   group.push(e)
+  }
+  receiptIndex.set(events,index)
+ }
+ // The replay ruler reverses its own copy, not the shared sequence.
+ return index.groups.get(t.id)?.slice()||[]
+}
+// Event objects are immutable for the lifetime of their source snapshot.
+// The weak keys never keep an old user's messages, task IDs or query alive.
+const receiptWords=new WeakMap()
 function filteredLogs(t){
- const f=state.logs||{q:'',source:'',actor:'',kind:'',step:'',try:'',limit:30}
- return logsFor(t).filter(e=>(!f.source||e.source===f.source)&&(!f.kind||e.kind===f.kind||(f.kind==='problems'&&['error','warn','retry','recover'].includes(e.kind)))&&(!f.step||e.stepId===f.step)&&(!f.actor||e.actor===f.actor)&&(!f.try||e.attempt===Number(f.try))&&(!f.q||normalized([e.actor,e.text,kinds[e.kind]].join(' ')).includes(normalized(f.q))))
+ const f=state.logs
+ if(!logFacets(f))return logsFor(t)
+ const query=f.q?normalized(f.q):'',attempt=f.try?Number(f.try):0
+ return logsFor(t).filter(e=>{
+  if(f.source&&e.source!==f.source||f.step&&e.stepId!==f.step||
+    f.actor&&e.actor!==f.actor||attempt&&e.attempt!==attempt)return false
+  if(f.kind&&e.kind!==f.kind&&!(f.kind==='problems'&&['error','warn','retry','recover'].includes(e.kind)))return false
+  if(!query)return true
+  let text=receiptWords.get(e)
+  if(text===undefined){
+   text=normalized(e.actor+' '+e.text+' '+kinds[e.kind])
+   receiptWords.set(e,text)
+  }
+  return text.includes(query)
+ })
 }
-function logResult(t){
- const items=filteredLogs(t),f=state.logs||{q:'',source:'',actor:'',kind:'',step:'',try:'',limit:30}
- const hasFilter=Boolean(f.q||f.source||f.kind||f.step||f.actor||f.try)
- return '<div class="found"><span role="status">共 '+items.length+' 条 · 最新在前</span>'+(hasFilter?button('clearEvents','清除筛选','RotateCcw','plain'):'')+'</div>'+eventRows(items.slice(0,f.limit))+(items.length>f.limit?button('more','更早的记录','History','secondary more','','data-lens="btn"'):'')
+function logResult(t,items=filteredLogs(t)){
+ const f=state.logs||{limit:30}
+ const hasFilter=logFacets(f)
+ if(!hasFilter&&!items.length)return empty('History','尚无记录','')
+ if(hasFilter&&!items.length)return '<div role="status">'+empty('Search','没有匹配记录','')+'</div>'
+ if(isLeadReceipt(t,items)){
+  // The summary already quotes the only update. Keep the original one tap
+  // away, including attribution and source, rather than printing it twice.
+  const e=items[0]
+  return '<div class="single-record" data-event="'+esc(eventKey(e))+'">'+button('ticket',
+   '<span><b>'+esc(kinds[e.kind])+'</b><span>'+recordByline(e)+'</span></span>'+
+   '<span>'+when(e.at,true)+'<span>原始回报'+icon('ChevronRight',14)+'</span></span>',eventGlyph[e.kind],'open-record',eventKey(e),'data-event-kind="'+esc(e.kind)+'" aria-label="查看 '+esc(clock(e.at))+' 的记录详情"')+'</div>'
+ }
+ return eventRows(items.slice(0,f.limit))+(items.length>f.limit?button('more','更早的记录','History','secondary more','','data-lens="btn"'):'')
+}
+function scopeBadge(matches,total){
+ if(!logFacets())return total>1?'':'<small title="最新在前">'+total+'</small>'
+ return '<small title="匹配 / 全部">'+matches+' / '+total+'</small>'+
+  button('clearEvents','清除','RotateCcw','plain scope-clear','','aria-label="清除筛选"')
 }
 function logPanel(t){
  const f=state.logs||{q:'',source:'',actor:'',kind:'',step:'',try:'',limit:30},rows=logsFor(t)
  const values=(key,labels,txt)=>[['',txt],...[...new Set(rows.map(r=>r[key]))].map(x=>[String(x),labels?labels[x]:String(x)])]
  const pickKind=values('kind',kinds,'全部类型');pickKind.splice(1,0,['problems','异常与恢复'])
- const trace=typeof traceMarkup==='function'?traceMarkup(t):''
- const incident=!f.source&&!f.kind&&!f.actor&&!f.step&&!f.q&&!f.try&&typeof recentIncident==='function'?recentIncident(t):''
+ const visible=filteredLogs(t),trace=typeof traceMarkup==='function'?traceMarkup(t,visible):''
+ const incident=!logFacets(f)&&typeof recentIncident==='function'?recentIncident(t):''
  const facetsTxt=typeof facetLabel==='function'?facetLabel():'更多筛选'
- return '<section class="sheet history" data-lens="sheet">'+trace+incident+
+ const open=f.q||f.source||f.actor||f.kind||f.step||f.try||f.open||f.panel
+ const search=rows.length>1||open||state.view==='history'
+  ?'<details class="receipt-tools"'+(open?' open':'')+'><summary>'+icon('ListFilter',16)+'<span>筛选记录</span>'+icon('ChevronDown',14)+'</summary>'+
+  ''+
  '<div class="log-filters"><label class="inputbox">'+icon('Search',15)+'<input id="logSearch" type="search" maxlength="140" aria-label="搜索当前任务记录" placeholder="搜索记录关键词" value="'+esc(f.q)+'"></label>'+
  pick('logKind','按事件类型筛选',pickKind,f.kind)+button('facets',facetsTxt,'ListFilter','secondary facets','','data-lens="btn" aria-expanded="'+Boolean(f.open)+'" aria-controls="facets"')+'<div id="facets" '+(f.open?'':'hidden')+'>'+pick('logSource','按来源筛选',values('source',sources,'全部来源'),f.source)+pick('logActor','按责任人筛选',values('actor',null,'全部责任人'),f.actor)+pick('logStep','按步骤筛选',[['','全部步骤'],...t.steps.map(s=>[s.id,s.name])],f.step)+
- pick('logTry','按尝试次数筛选',[['','全部尝试'],...[...new Set(rows.map(r=>r.attempt))].map(x=>[String(x),'第 '+x+' 次'])],f.try)+'</div></div><div id="eventList">'+logResult(t)+'</div></section>'
+ pick('logTry','按尝试次数筛选',[['','全部尝试'],...[...new Set(rows.map(r=>r.attempt))].map(x=>[String(x),'第 '+x+' 次'])],f.try)+ '</div></div></details>':''
+ return '<section class="sheet history" data-lens="sheet">'+
+  '<div class="chronicle-heading"><h2>记录</h2><span id="logScope" role="status">'+scopeBadge(visible.length,rows.length)+'</span>'+search+'</div>'+
+  trace+incident+'<div id="eventList">'+logResult(t,visible)+'</div></section>' 
 }
 function panelMarkup(t){
  if(state.view==='collab'&&typeof Collab!=='undefined')return Collab.renderPanel(t)
  return state.view==='overview'?summaryView(t):state.view==='history'?logPanel(t):'<div class="evidence-grid">'+notes(t)+'</div>'
 }
+const viewName=name=>'<span class="long-label">'+name+'</span><span class="short-label" aria-hidden="true">'+name.slice(0,2)+'</span>'
 function bodyMarkup(t){
  const count=logsFor(t).length
- const mCount=typeof Collab!=='undefined'?Collab.messagesFor(t.id).length:0
+ const mCount=typeof Collab!=='undefined'?(Collab.entryCount?.(t)??Collab.messagesFor(t.id).length):0
  const polOn=typeof Collab!=='undefined'&&Collab.policyActive(t)
  return '<nav class="views" data-lens-track aria-label="详情视图">'+[
-  ['overview','进展与记录'+(count?'<small>'+count+'</small>':'')],
-  ['evidence','交付与资源'],
+  ['overview',viewName('进展与记录')+(count?'<small>'+count+'</small>':'')],
+  ['evidence',viewName('交付与资源')],
   ['collab','协作'+(mCount?'<small>'+mCount+'</small>':'')+(polOn?'<i class="dot-unread" aria-label="已配置核查 · 近期有轮询"></i>':'')]
  ].map(([k,n])=>{
   const on=state.view===k||(k==='overview'&&state.view==='history')
@@ -473,11 +939,11 @@ function detail(t,reused=false){
  const nav=$('#body > .views'),panel=$('#viewPanel')
  if(!reused&&nav&&panel){
   const count=logsFor(t).length
-  const mCount=typeof Collab!=='undefined'?Collab.messagesFor(t.id).length:0
+  const mCount=typeof Collab!=='undefined'?(Collab.entryCount?.(t)??Collab.messagesFor(t.id).length):0
   const polOn=typeof Collab!=='undefined'&&Collab.policyActive(t)
   const labels={
-   overview:'进展与记录'+(count?'<small>'+count+'</small>':''),
-   evidence:'交付与资源',
+   overview:viewName('进展与记录')+(count?'<small>'+count+'</small>':''),
+   evidence:viewName('交付与资源'),
    collab:'协作'+(mCount?'<small>'+mCount+'</small>':'')+(polOn?'<i class="dot-unread" aria-label="已配置核查 · 近期有轮询"></i>':'')
   }
   nav.querySelectorAll('.view').forEach(btn=>{
@@ -494,32 +960,39 @@ function detail(t,reused=false){
   panel.innerHTML=panelMarkup(t)
  }else if(!reused){
   $('#body').innerHTML=bodyMarkup(t)
+ }else if(state.view==='collab'&&typeof Collab!=='undefined')Collab.resume?.(t)
+ if(state.view==='collab'&&typeof Collab!=='undefined')Collab.restoreDraft?.(t)
+ // Painting the ruler reads layout. A swipe keeps the previous optical
+ // surfaces intact until the destination is at rest; do this read there.
+ if(typeof Deck==='undefined'||!Deck.swiping()){
+  if(state.view==='overview'||state.view==='history')paintTrace(t)
+  paintGlass()
  }
- if(state.view==='overview'||state.view==='history')paintTrace(t)
- if(typeof Deck==='undefined'||!Deck.swiping())paintGlass()
 }
 function nil(){
  if(all().length&&state.filter!=='all'){
   const chatOn=state.mode==='live'&&document.documentElement.dataset.luoChat==='on'
   $('#nil').innerHTML='<section class="welcome" data-lens="card"><h1>'+(state.filter==='active'?'暂无进行中的任务':'暂无匹配任务')+'</h1>'+
-   filterTabs(all().length,alertTasks().length)+(triageOn()?Triage.filter():'')+'<div class="dialog-actions">'+button('clearSearch','显示全部任务','List','secondary')+(chatOn?button('homeChat','与洛对话','MessagesSquare','primary'):'')+'</div></section>'
+   filterTabs(all().length,alertCount())+(triageOn()?Triage.filter():'')+'<div class="dialog-actions">'+button('clearSearch','显示全部任务','List','secondary')+(chatOn?button('homeChat','与洛对话','MessagesSquare','primary'):'')+'</div></section>'
   return
  }
  const kind=state.link
  const messages={
-  loading:['LoaderCircle','正在连接私有数据源','仅请求同源校验记录，不读取聊天或凭据。'],
-  auth:['LockKeyhole','需要重新验证身份','已立即清除先前私有数据与草稿。请从原私有入口重新进入。'],
-  denied:['ShieldCheck','此账号无权查看','已清除先前数据。请使用站点所有者身份重新打开。'],
-  none:['Radio','已连通 · 等待首条任务检查点','私有数据源已就绪，尚无任务上报。新任务收到首条检查点后将自动出现。'],
-  bad:['CircleAlert','记录格式校验未通过','已保护现有视图，未使用无效快照。'],
-  slow:['ClockAlert','读取响应超时','本页会自动重试，不影响后台任务执行。'],
-  offline:['CloudOff','暂时无法连接数据源','尚未取得可用快照。请检查网络后重试。']
+  loading:['LoaderCircle','正在连接','正在读取任务…'],
+  auth:['LockKeyhole','需要重新验证身份','请重新登录后查看任务。'],
+  denied:['ShieldCheck','此账号无权查看','请使用站点所有者账号登录。'],
+  none:['Radio','等待第一条任务','数据源已连接。'],
+  older:['CircleAlert','已拦截异常版本','请稍后重试或核对数据来源。'],
+  bad:['CircleAlert','记录格式校验未通过','请核对数据来源。'],
+  slow:['ClockAlert','读取超时','页面会自动重试。'],
+  offline:['CloudOff','暂时无法连接数据源','页面会自动重试。']
  }
- const row=messages[kind]||['Inbox','没有可展示的任务','可以切换至示例体验，或导入已脱敏的本地快照。']
+ const row=messages[kind]||['Inbox','没有可展示的任务','可导入脱敏快照或查看示例。']
  const auth=['auth','denied'].includes(kind)
- $('#nil').innerHTML='<section class="welcome" data-lens="card"><span class="welcome-seal">'+icon(row[0],26)+'</span><h1>'+esc(row[1])+'</h1><p>'+esc(row[2])+'</p>'+
- (kind==='none'?'<div class="welcome-meta">已核对 '+(state.checkedAt?clock(state.checkedAt):'--:--:--')+' · 每 5 秒自动检查</div><ol><li>协调方提交首条已核对检查点后，任务自动出现在此工作台。</li><li>支持保存问询和核查规则。收到答复需要只读协调方接入。</li><li>想先体验液态玻璃折射与自然动态 ASCII？点击下方打开示例。</li></ol>':'')+
+ const cadence=' id="emptyCadence"'+(state.pause?' hidden':'')
+ $('#nil').innerHTML='<section class="welcome" data-lens="card"><span class="welcome-seal">'+icon(row[0],26)+'</span><h1>'+esc(row[1])+'</h1><p'+(['slow','offline'].includes(kind)?cadence:'')+'>'+esc(row[2])+'</p>'+
+ (kind==='none'?'<div class="welcome-meta">页面读取 <span id="emptyRead">'+(state.checkedAt?clock(state.checkedAt):'--:--:--')+'</span><span'+cadence+'> · 每 5 秒刷新</span></div>':'')+
  (kind==='loading'?'<div class="loading-rail" aria-label="正在检查来源"></div>':
  '<div class="dialog-actions">'+(auth&&VARIANT==='private'?'<a class="primary login-link" target="_top" href="/signin-with-chatgpt?return_to=/">重新登录</a>':'')+
- (state.mode==='live'?button('refresh','重新读取','RefreshCw',auth?'secondary':'primary'):'')+button('data','选择数据 / 示例','Database','secondary')+'</div>')+'</section>'
+ (state.mode==='live'&&kind!=='none'?button('refresh','重新读取','RefreshCw',auth?'secondary':'primary'):'')+(auth||kind==='offline'||kind==='slow'?'':button('data','数据来源','Database','secondary'))+'</div>')+'</section>'
 }

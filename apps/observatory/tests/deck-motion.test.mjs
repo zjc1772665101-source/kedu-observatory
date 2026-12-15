@@ -89,3 +89,208 @@ test('animated: nonhorizontal and cancelled gestures never change the selected t
  assert.equal(x.state.selected,'a');assert.equal(x.state.filter,'active')
 })
 
+
+test('reading a task: changing only viewport height does not eat the horizontal gesture',()=>{
+ const x=harness()
+ x.ctx.innerHeight=844
+ x.down();x.move(-65)
+ x.ctx.innerHeight=790
+ x.fire('resize')
+ x.move(-137);x.up(-137);x.rest()
+ assert.equal(x.state.selected,'b')
+ x.down();x.move(-62);x.ctx.innerWidth=740;x.fire('resize')
+ x.move(-166);x.up(-166);x.rest()
+ assert.equal(x.state.selected,'b')
+})
+test('changing the reading height keeps the second gesture responsive; true width change cancels it',()=>{
+ const x=harness()
+ x.ctx.innerHeight=700
+ x.turn(-175);x.frame()
+ x.down();x.move(-58)
+ x.ctx.innerHeight=812;x.fire('resize')
+ x.move(-133);x.up(-133);x.rest()
+ assert.equal(x.state.selected,'c')
+})
+test('a short flick must include the final up position, even when move events are coalesced',()=>{
+ const x=harness()
+ x.down();x.move(-15);x.fire('pointerup',-132,0,28);x.rest()
+ assert.equal(x.state.selected,'b')
+ x.down();x.move(119);x.fire('pointerup',2,0,15);x.rest()
+ assert.equal(x.state.selected,'b')
+})
+test('an edge pull cannot start a delayed move into an unrelated task',()=>{
+ const x=harness()
+ x.down();x.move(120);x.up(128);x.rest()
+ assert.equal(x.state.selected,'a')
+ x.down();x.move(-39);x.move(-4);x.fire('pointercancel');x.rest()
+ assert.equal(x.state.selected,'a')
+})
+
+
+test('three compact committed flicks before the second handoff must reach the fourth task',()=>{
+ const x=harness()
+ x.turn(-38);x.turn(-38);x.turn(-38);x.rest()
+ assert.equal(x.state.selected,'d')
+ x.turn(38);x.turn(38);x.turn(38);x.rest()
+ assert.equal(x.state.selected,'a')
+})
+test('capturing a new item before the pending cross cannot lose the intervening selection on cancel',()=>{
+ const x=harness()
+ x.turn(-38);x.turn(-38)
+ x.down();x.move(-28);x.fire('pointercancel')
+ x.rest()
+ assert.equal(x.state.selected,'c')
+})
+test('a valid flick followed by two compact flicks to reverse direction preserves order',()=>{
+ const x=harness()
+ x.turn(-39);x.turn(-39);x.turn(39);x.rest()
+ assert.equal(x.state.selected,'b')
+})
+test('pending crossing cannot re-open an old stream after revocation',()=>{
+ const x=harness()
+ x.turn(-38);x.turn(-38);x.deck.clear();x.state.selected='d';x.state.data={revision:1,stream:'other'}
+ x.rest();assert.equal(x.state.selected,'d')
+})
+
+
+// Couple the production rail to the deck. Widths are deterministic; real timing is tested separately.
+function withRibbon(start=0){
+ const x=harness(),source=readFileSync('src/views.js','utf8')
+ let left=start,reads=0,width=300,scroll=()=>{},ties=0
+ const rail={dataset:{},clientWidth:width,scrollWidth:652,isConnected:true,
+  get scrollLeft(){return left},set scrollLeft(value){left=value;scroll()},
+  addEventListener(name,fn){if(name==='scroll'){scroll=()=>fn({target:rail});ties++}},
+  getBoundingClientRect(){reads++;return {left:50,width:rail.clientWidth}},
+  scrollTo(o){rail.scrollLeft=o.left},scrollBy(o){rail.scrollLeft+=o.left}}
+ const items=['a','b','c','d'].map((value,index)=>({parentElement:rail,dataset:{value},
+  getBoundingClientRect(){reads++;return {left:50+166*index-left,width:154}}
+ }))
+ items.forEach((it,i)=>{it.previousElementSibling=items[i-1];it.nextElementSibling=items[i+1]})
+ const act=()=>items.find(item=>item.dataset.value===x.state.selected)
+ rail.querySelector=act
+ const ctx={...x.ctx,$:s=>s==='.task-ribbon'?rail:s.includes('ribbon-pill')?act():null}
+ const from=source.indexOf('function centerActiveRibbon(')
+ const rb=runInNewContext(source.slice(from,source.indexOf('function updateBookmark(',from))+
+  ';({centerActiveRibbon,beginRibbonTrack:typeof beginRibbonTrack==="function"?beginRibbonTrack:undefined})',ctx)
+ Object.assign(x.ctx,rb)
+ return Object.assign(x,{rail,rb,read:()=>({left,reads,ties}),fit:w=>{rail.clientWidth=w;rb.centerActiveRibbon(true,true)}})
+}
+test('body displacement moves the active strip before release, with no second measurement',()=>{
+ const x=withRibbon();x.down();x.move(-68)
+ const p=x.read();assert.ok(p.left>11&&p.left<24)
+ x.move(-182);assert.ok(x.read().left>42&&x.read().left<51)
+ assert.equal(x.read().reads,p.reads)
+ x.up(-182);x.rest();assert.equal(x.state.selected,'b')
+ assert.ok(Math.abs(x.read().left-93)<1)
+})
+test('a cancelled pull returns to the manual scroll offset, including a reversed move',()=>{
+ const x=withRibbon(45);x.down();x.move(-135)
+ assert.ok(x.read().left>56);x.move(6);x.fire('pointercancel');x.rest()
+ assert.equal(x.state.selected,'a');assert.equal(x.read().left,45)
+})
+test('blur between a committed selection and landing does not strand the selected label',()=>{
+ const x=withRibbon();x.ctx.document.activeElement={isConnected:true,matches:()=>false}
+ x.turn(-166);assert.equal(x.state.selected,'b')
+ x.fire('blur');x.rest()
+ assert.ok(Math.abs(x.read().left-93)<1)
+ x.fit(210);assert.ok(Math.abs(x.read().left-138)<1)
+})
+test('ribbon overflow is directional, not a permanent mask over the final label',()=>{
+ const x=withRibbon();const show=x.rb.centerActiveRibbon
+ show();show();assert.equal(x.read().ties,1);assert.equal(x.rail.dataset.fade,'end')
+ x.rail.scrollLeft=132;assert.equal(x.rail.dataset.fade,'both')
+ x.rail.scrollLeft=x.rail.scrollWidth-x.rail.clientWidth;assert.equal(x.rail.dataset.fade,'start')
+ x.fit(810);assert.equal(x.rail.dataset.fade,'none')
+})
+test('an unchanged refresh respects manual exploration; explicit task changes still center',()=>{
+ const x=withRibbon();x.rb.centerActiveRibbon();x.rail.scrollLeft=177
+ x.rb.centerActiveRibbon();x.fit(300);assert.equal(x.read().left,177)
+ x.state.selected='c';x.rb.centerActiveRibbon();assert.equal(x.read().left,259)
+})
+test('re-grab across two committed flicks lands on the final task without a later rail correction',()=>{
+ const x=withRibbon();x.turn(-160);x.frame()
+ x.turn(-144);x.frame();x.turn(-146);x.rest()
+ assert.equal(x.state.selected,'d');assert.ok(Math.abs(x.read().left-352)<1)
+})
+
+
+function tapBench(){
+ const x=withRibbon(),lights=[],waves=[],stages=[],merge=[]
+ x.ctx.Glass.light=()=>lights.push(x.state.selected)
+ x.ctx.Motion.wave=()=>waves.push(x.state.selected)
+ x.ctx.paintTrace=t=>stages.push(t.id)
+ x.ctx.setData=d=>merge.push(d)
+ return {x,lights,waves,stages,merge}
+}
+test('a pager press owns only one spring; expensive accent and paint wait for the landing',()=>{
+ const {x,waves,lights,stages}=tapBench()
+ x.deck.go(1);assert.equal(x.state.selected,'b');assert.equal(x.held,true)
+ x.frame();x.frame();assert.ok(x.read().left>5&&x.read().left<93)
+ assert.equal(waves.length+lights.length+stages.length,0)
+ x.rest();assert.deepEqual(waves,['b']);assert.deepEqual(stages,['b']);assert.equal(x.read().left,93)
+})
+test('superseded pager presses cannot render a late wave or paint the previous task',()=>{
+ const {x,waves,stages}=tapBench()
+ x.deck.go(1);x.frame();x.deck.go(1);x.frame();x.deck.go(1)
+ x.rest();assert.equal(x.state.selected,'d')
+ assert.deepEqual(stages,['d']);assert.deepEqual(waves,['d'])
+})
+test('interrupting a tap finishes the selected surface but never consumes an unviewed edition',()=>{
+ const {x,stages,waves,merge}=tapBench()
+ x.state.pending={revision:7};x.deck.go(1);x.frame();x.fire('blur');x.rest()
+ assert.equal(x.state.selected,'b');assert.equal(x.read().left,93)
+ assert.deepEqual(stages,['b']);assert.equal(waves.length,0);assert.equal(merge.length,0)
+})
+test('revocation drops committed pager work, including late callbacks and any pending edition',()=>{
+ const {x,waves,stages,merge}=tapBench()
+ x.state.pending={revision:7};x.deck.go(1);x.frame();x.deck.clear();x.state.data={revision:1,stream:'other'};x.rest()
+ assert.equal(merge.length,0);assert.equal(waves.length,0);assert.equal(stages.length,0)
+})
+test('an explicit jump and a reduced-motion page turn require no tracking frames',()=>{
+ const {x,waves}=tapBench()
+ x.deck.select('d',{immediate:true});assert.equal(x.held,false);x.rest()
+ x.ctx.Glass.reduced=()=>true;x.deck.go(-1)
+ assert.equal(x.held,false);x.rest();assert.equal(x.state.selected,'c');assert.equal(waves.length,0)
+})
+
+test('on horizontal lock, move the measured ribbon before attaching the incoming page',()=>{
+ const x=withRibbon(),trace=[],begin=x.ctx.beginRibbonTrack,lead=x.ctx.leadMarkup
+ x.ctx.beginRibbonTrack=(...args)=>{
+  const apply=begin(...args)
+  return dx=>{trace.push('ribbon');return apply(dx)}
+ }
+ x.ctx.leadMarkup=t=>{trace.push('prepare');return lead(t)}
+ x.down();x.move(-126);assert.deepEqual(trace,['ribbon','prepare'])
+ const dx=x.read().left;assert.ok(dx>0)
+ x.move(-145);assert.deepEqual(trace,['ribbon','prepare','ribbon']);assert.ok(x.read().left>dx)
+ x.fire('pointercancel');x.rest();assert.equal(x.state.selected,'a')
+ assert.equal(x.read().left,0)
+})
+
+test('re-grab the landing page: measure and advance the strip before promoting its DOM',()=>{
+ for(const [dx,expected] of [[-104,'c'],[113,'a']]){
+  const x=withRibbon(),trace=[],begin=x.ctx.beginRibbonTrack,select=x.ctx.selection
+  x.ctx.beginRibbonTrack=(...args)=>{
+   trace.push('measure')
+   const apply=begin(...args)
+   return (...coords)=>{
+    const left=x.read().left
+    apply(...coords)
+    if(x.read().left!==left)trace.push('scroll')
+   }
+  }
+  x.ctx.selection=()=>{trace.push('commit');select()}
+  x.turn(-180);x.frame();trace.length=0
+  x.down();x.move(dx);assert.deepEqual(trace,['measure','scroll','commit'])
+  const expectedLeft=Math.round(93*(1-x.coord()[0]/370))
+  assert.equal(x.read().left,expectedLeft)
+  x.up(dx);x.rest();assert.equal(x.state.selected,expected)
+  assert.equal(x.read().left,expected==='c'?259:0)
+ }
+})
+test('a cancelled re-grab returns to the committed page, not the old starting card',()=>{
+ const x=withRibbon()
+ x.turn(-148);x.frame();x.down();x.move(-181);x.fire('pointercancel');x.rest()
+ assert.equal(x.state.selected,'b');assert.equal(x.read().left,93)
+ x.turn(-154);x.rest();assert.equal(x.state.selected,'c');assert.equal(x.read().left,259)
+})

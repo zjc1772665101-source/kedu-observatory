@@ -156,3 +156,97 @@ test('triage: active home moves off handled tasks on initial sync and mark-done,
  assert.equal(state.selected,'')
  assert.equal(renders,2)
 })
+
+// Run the same production dispatch, server acknowledgement and sheet close
+// that a card inside the board uses. No replacement implementation of paint().
+async function markInsideBoard({last=false,linked=false,search=false}={}){
+ const f=fixture(response(),json({item:mark()}))
+ const {ctx:c,state:s,api}=f
+ const other={...t,id:'two',title:'整理'}
+ if(!last)s.data.tasks.push(other)
+ Object.assign(s,{filter:'active',selected:'one',search:search?'朗读':''})
+ const noop=()=>{}
+ c.document.body.classList={remove:noop};c.document.body.append=n=>{n.parentNode=c.document.body;c.hosted=n}
+ Object.assign(c.popup,{dataset:{},append(n){n.parentNode=this;c.banner=n},close(){this.open=false}})
+ Object.assign(c,{selection:noop,paintGlass:noop,taskRows:()=>'',renderPulseStrip:noop,refreshPortfolio:noop,
+  listedAsActive:x=>!api.matches(x,'handled'),listedAsDone:x=>api.matches(x,'handled'),
+  routeHint:()=>linked?'one':'',task:()=>s.data?.tasks.find(i=>i.id===s.selected),
+  visibleTasks:()=>s.data.tasks.filter(c.listedAsActive),initialTask:()=>c.visibleTasks()[0]?.id||''})
+ const d=runInNewContext(file.slice(file.indexOf('function dismiss('),file.indexOf('function dataDialog('))+';dismiss',
+  {...c,Triage:api,lastFocus:null,originAction:'',clearSlip:noop})
+ await api.sync();c.popup.open=true;s.modal='portfolio'
+ f.click('done');await turn()
+ assert.ok(api.matches(t,'handled'))
+ assert.equal(s.selected,'one','do not change the reader under a modal')
+ return {f,d}
+}
+test('closing the board after marking the current task advances the active page',async()=>{
+ const {f,d}=await markInsideBoard();d()
+ assert.equal(f.state.selected,'two')
+ assert.equal(f.state.filter,'active')
+ assert.equal(f.calls.length,2)
+})
+test('the short-lived user undo survives leaving the board',async()=>{
+ const {f,d}=await markInsideBoard();d()
+ assert.equal(f.ctx.hosted?.parentNode,f.ctx.document.body)
+ assert.match(f.ctx.hosted?.innerHTML||'',/撤销本次个人标记/)
+})
+test('marking the only active linked task leaves an honest empty selection',async()=>{
+ const {f,d}=await markInsideBoard({last:true,linked:true});d()
+ assert.equal(f.state.selected,'')
+})
+test('an explicit navigation or an existing search keeps its own independent selection',async()=>{
+ const {f,d}=await markInsideBoard();d(false)
+ assert.equal(f.state.selected,'one')
+ const next=await markInsideBoard({search:true});next.d()
+ assert.equal(next.f.state.selected,'one');assert.equal(next.f.state.search,'朗读')
+})
+test('editing an existing later mark starts on the actual saved Beijing minute',async()=>{
+ const f=fixture(response(mark(3,'snoozed','2026-12-14T04:35:00.000Z')))
+ await f.api.sync();f.click('later',3,'snoozed')
+ assert.equal(f.modal.open,true)
+ assert.match(f.modal.innerHTML,/value="2026-12-14T12:35"/)
+})
+test('apply snooze stays in Beijing even when host timezone is UTC',async()=>{
+ const f=fixture(response(),json({item:mark(1,'snoozed','2026-12-14T23:35:00.000Z')}))
+ const original=f.ctx.$
+ f.ctx.$=q=>q==='#markWhen'?{value:'2026-12-15T07:35'}:original(q)
+ await f.api.sync();f.click('later');f.action('custom');await turn()
+ assert.equal(JSON.parse(f.calls[1].init.body).until,'2026-12-14T23:35:00.000Z')
+})
+test('impossible manual dates do not normalize into a different month',async()=>{
+ const f=fixture(response())
+ const original=f.ctx.$,error={}
+ f.ctx.$=q=>q==='#markWhen'?{value:'2027-02-30T09:00',focus(){}}:q==='#markError'?error:original(q)
+ await f.api.sync();f.click('later');f.action('custom');await turn()
+ assert.equal(f.calls.length,1);assert.match(error.textContent,/选择|时间/)
+})
+
+test('triage: closing a personal marker resumes the paused scene without writing a disposition',async()=>{
+ const f=fixture(response())
+ let resumes=0;f.ctx.Ambient={wake(){resumes++}}
+ await f.api.sync();f.click('later');assert.ok(f.modal.open)
+ f.action('close');assert.equal(f.modal.open,false)
+ assert.equal(resumes,1)
+ assert.ok(f.calls.every(c=>c.init.method!=='POST'))
+})
+
+test('triage: an initial saved-mark receipt revises the live list count and keeps the focused row',async()=>{
+ const f=fixture(response(mark())),keep={id:'keep',attempt:1,title:'另一个任务'},tally={textContent:'2'},noop=()=>{}
+ f.state.data.tasks.push(keep)
+ Object.assign(f.state,{filter:'active',selected:keep.id})
+ let focused=0,entry='',pinned=0
+ const before={closest:()=>null,matches:q=>q==='.task-card',dataset:{value:keep.id}}
+ const list={scrollTop:111,contains:n=>n===before,querySelector:()=>({focus(){focused++}})}
+ const $=f.ctx.$
+ Object.assign(f.ctx,{
+  $:q=>q==='#tasks'?list:q==='#rail .rail-head .count'?tally:$(q),
+  task:()=>keep,visibleTasks:()=>f.state.data.tasks.filter(x=>!f.api.matches(x,'handled')),
+  selection:noop,paintGlass:noop,pinList:()=>el=>{pinned++;el.scrollTop=22;return true},
+  taskRows:(rows=f.ctx.visibleTasks(),point)=>{entry=point?.id;return rows.map(x=>x.id).join(',')}
+ })
+ f.ctx.document.activeElement=before
+ await f.api.sync()
+ assert.equal(tally.textContent,'1');assert.equal(list.innerHTML,keep.id)
+ assert.equal(entry,keep.id);assert.equal(focused,1);assert.equal(pinned,1);assert.equal(list.scrollTop,22)
+})
