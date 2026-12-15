@@ -8,15 +8,28 @@ function peekCaption(e){
  return '<span class="peek-stamp k-'+e.kind+'">'+when(e.at)+' <b>'+esc(kinds[e.kind])+'</b></span><span class="peek-text">'+esc(e.text)+'</span>'+icon('ScanLine',15)
 }
 const traceRecords=new WeakMap()
+function traceFrac(rows,revIndex){
+ const n=rows.length
+ if(n<=1)return .5
+ const tMin=Date.parse(rows[n-1].at),tMax=Date.parse(rows[0].at),span=tMax-tMin
+ if(Number.isFinite(span)&&span>0){
+  const cur=Date.parse(rows[revIndex].at)
+  if(Number.isFinite(cur))return Math.max(0,Math.min(1,(cur-tMin)/span))
+ }
+ return (n-revIndex-1)/(n-1)
+}
 function traceMarkup(t,rows=filteredLogs(t)){
  if(rows.length<2)return ''
  const select=rows.findIndex(e=>eventKey(e)===state.cursor)
  const idx=select<0?rows.length-1:rows.length-1-select
- const e=rows[rows.length-1-idx],latest=idx===rows.length-1
- return '<div class="trace" data-lens="tile"><div class="trace-head"><b>'+icon('AudioLines',16)+'<span class="trace-label">'+(logFacets()?'筛选回看':'按时间回看')+'</span></b><span class="trace-pos"><span id="traceIndex">'+(idx+1)+' / '+rows.length+'</span><span id="tracePhase"> · '+(latest?'最新':'历史')+'</span></span>'+
- button('latest','<span>最新</span>','RotateCcw','trace-new','','id="traceNew" aria-label="回到最新"'+(latest?' hidden':''))+button('playhead','<span>逐条看</span>','Play','trace-play','','aria-label="逐条看" aria-pressed="false" title="按记录顺序，每两秒一条"')+'</div>'+
- '<div class="ruler"><canvas class="ruler-art" aria-hidden="true"></canvas><div class="ruler-thumb" style="left:'+(idx/(rows.length-1)*100)+'%" data-lens="trace" data-active="0" aria-hidden="true"></div>'+
- '<input type="range" id="reel" aria-label="按记录顺序回放，左右键切换，回车查看详情" min="0" max="'+(rows.length-1)+'" value="'+idx+'" step="1"></div>'+
+ const rev=rows.length-1-idx
+ const e=rows[rev],latest=idx===rows.length-1
+ const pos=traceFrac(rows,rev)
+ return '<div class="trace" data-lens="tile"><div class="trace-head"><b>'+icon('AudioLines',15)+'<span class="trace-label">'+(logFacets()?'筛选时间轴':'时间轴回看')+'</span></b><span class="trace-pos"><span id="traceIndex">'+(idx+1)+' / '+rows.length+'</span><span id="tracePhase"> · '+(latest?'最新':'历史')+'</span></span>'+
+ button('latest','<span>最新</span>','RotateCcw','trace-new','','id="traceNew" aria-label="回到最新"'+(latest?' hidden':''))+'</div>'+
+ '<div class="ruler"><canvas class="ruler-art" aria-hidden="true"></canvas><div class="ruler-thumb" style="left:'+(pos*100)+'%" data-lens="trace" data-active="0" aria-hidden="true"></div>'+
+ '<input type="range" id="reel" aria-label="按时间回放记录，左右键切换，回车查看详情" min="0" max="'+(rows.length-1)+'" value="'+idx+'" step="1"></div>'+
+ '<div class="trace-span" aria-hidden="true"><span>'+esc(short(rows[rows.length-1].at))+'</span><span>'+esc(short(rows[0].at))+'</span></div>'+
  '<button type="button" data-action="traceOpen" class="read-head" id="eventPeek" data-value="'+esc(eventKey(e))+'" aria-label="展开所选记录"'+(latest&&!logFacets()?' hidden':'')+'>'+peekCaption(e)+'</button></div>'
 }
 function paintTrace(t,items){
@@ -28,17 +41,16 @@ function paintTrace(t,items){
  if(cx&&w&&h){
   const scale=Math.min(2,window.devicePixelRatio||1);track.width=w*scale;track.height=h*scale;cx.scale(scale,scale)
   const dark=isDarkPalette(document.documentElement.dataset.theme)
-  const count=Math.max(12,Math.round(w/5.5))
+  const count=Math.max(12,Math.round(w/8))
   for(let i=0;i<=count;i++){
-   cx.fillStyle=i%5===0?(dark?'rgba(200,157,104,0.42)':'rgba(154,107,56,0.44)'):(dark?'rgba(246,238,224,0.16)':'rgba(68,58,46,0.16)')
-   cx.fillRect(i*w/count,h/2-(i%5===0?7:3),1,i%5===0?14:6)
+   cx.fillStyle=i%5===0?(dark?'rgba(200,157,104,0.34)':'rgba(154,107,56,0.34)'):(dark?'rgba(246,238,224,0.12)':'rgba(68,58,46,0.12)')
+   cx.fillRect(i*w/count,h/2-(i%5===0?6:3),1,i%5===0?12:6)
   }
-  const n=rows.length
-  cx.fillStyle=dark?'rgba(246,238,224,0.22)':'rgba(68,58,46,0.20)';cx.fillRect(0,h/2,w,1)
+  cx.fillStyle=dark?'rgba(246,238,224,0.20)':'rgba(68,58,46,0.18)';cx.fillRect(0,h/2,w,1)
   rows.forEach((e,i)=>{
-   const x=n===1?w*.5:3+(w-6)*(n-i-1)/(n-1)
-   const k=['error','warn','recover','retry','verify','release'].includes(e.kind)?13:e.kind==='persist'?8:10
-   cx.fillStyle=eventInk(e.kind);cx.fillRect(x-1.35,h/2-k,2.7,k*2)
+   const x=3+(w-6)*traceFrac(rows,i)
+   const k=['error','warn','recover','retry','verify','release'].includes(e.kind)?12:e.kind==='persist'?7:9
+   cx.fillStyle=eventInk(e.kind);cx.fillRect(x-1.4,h/2-k,2.8,k*2)
   })
  }
  updateTrace(false)
@@ -47,7 +59,7 @@ function updateTrace(interact=true){
  const r=$('#reel');if(!r||!task())return
  const rows=traceRecords.get(r)||filteredLogs(task()),i=Number(r.value),rev=rows.length-i-1,e=rows[rev]
  if(!e)return
- const pos=rows.length===1?.5:i/(rows.length-1)
+ const pos=traceFrac(rows,rev)
  if(interact)state.cursor=rev?eventKey(e):''
  const thumb=$('.ruler-thumb');if(!thumb)return
  thumb.style.left=pos*100+'%'

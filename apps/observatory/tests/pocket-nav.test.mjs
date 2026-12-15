@@ -34,19 +34,19 @@ test('搜索命中当前任务后不再额外占一整行，仍可一键清除',
  const {shelf,notice}=show();a.equal(notice,'')
  a.match(shelf,/data-action="clearQuery"/);a.match(shelf,/借阅/)
  a.match(shelf,/切换任务，第 1 项，共 2 项/)
- a.equal((shelf.match(/data-action="task"/g)||[]).length,2)
+ a.doesNotMatch(shelf,/class="task-ribbon"/)
 })
-test('只有一个符合时不重复摆同名按钮，列表选择器和上方提醒不省',()=>{
+test('只有一个符合时不重复摆同名按钮，列表选择器和清除筛选不省',()=>{
  const {state,show}=scene();state.filter='watch';state.selected='s2'
  const {shelf,notice}=show()
  a.equal(notice,'');a.doesNotMatch(shelf,/data-action="task"/)
- a.match(shelf,/data-action="drawer"/);a.match(shelf,/data-action="clearSearch"/);a.match(shelf,/data-action="alerts"/)
+ a.match(shelf,/data-action="drawer"/);a.match(shelf,/data-action="clearSearch"/)
 })
-test('正文不在当前集合时保留可见提示、唯一结果的直达入口和退出路径',()=>{
+test('正文不在当前集合时保留可见提示、底栏翻页入口和退出路径',()=>{
  const {state,show}=scene();state.filter='watch'
  const {shelf,notice}=show()
  a.match(notice,/当前|不在/);a.match(notice,/显示全部/)
- a.match(shelf,/data-action="task"/);a.match(shelf,/data-action="drawer"/)
+ a.match(shelf,/data-action="turn"/);a.match(shelf,/data-action="drawer"/)
 })
 test('无匹配时搜索词不插入 HTML，恢复按钮可见',()=>{
  const {state,show}=scene();state.search='<img data-case>'
@@ -89,13 +89,13 @@ test('底栏箭头保留相邻标题和语义，不再挤进两份截断的正�
  a.match(end,/aria-label="上一项：借阅图集" title="借阅图集"/)
  a.doesNotMatch(end,/首项|末项|>借阅图集</)
 })
-test('底部刻尺保留问题刻度和当前项，切换后不丢失或泄露筛选原文',()=>{
+test('底部刻尺仅在存在阻塞项时保留问题标记，切换后不丢失或泄露筛选原文',()=>{
  const {show,state}=scene(),first=show().shelf.split('<div class="page-control')[1]
- a.equal((first.match(/class="here"/g)||[]).length,1);a.equal((first.match(/class="issue"/g)||[]).length,1)
+ a.equal((first.match(/class="pager-issue-dot"/g)||[]).length,1)
  state.selected='s1';state.search='借阅'
  const narrowed=show().shelf.split('<div class="page-control')[1]
  a.match(narrowed,/切换任务，第 2 项，共 2 项/)
- a.match(narrowed,/pager-group">搜索</);a.doesNotMatch(narrowed,/class="issue"/)
+ a.match(narrowed,/pager-group">搜索</);a.doesNotMatch(narrowed,/class="pager-issue-dot"/)
  a.match(narrowed,/title="借阅记录"/)
 })
 test('当前任务不在筛选时从下一项进入结果，页码不伪报选中',()=>{
@@ -107,15 +107,14 @@ test('当前任务不在筛选时从下一项进入结果，页码不伪报选�
 
 
 const pills=html=>(html.match(/<button [^>]*class="ribbon-pill [^>]*>/g)||[])
-test('任务带只有一个 Tab 入口；选中项即入口，当前不在组内时进入第一项',()=>{
+test('手机首屏不再重复渲染顶部任务带，切换统一收归底栏翻页与列表',()=>{
  const {state,show}=scene()
- for(const [id,value] of [['s0','s0'],['s1','s1'],['s2','s2'],['hidden','s0']]){
-  state.selected=id==='hidden'?'s2':id;state.search=id==='hidden'?'借阅':''
-  const html=show().shelf,nodes=pills(html)
-  a.equal(nodes.length,id==='hidden'?2:3)
-  a.equal(nodes.filter(k=>k.includes('tabindex="0"')).length,1);a.equal(nodes.filter(k=>k.includes('tabindex="-1"')).length,nodes.length-1)
-  a.ok(nodes.find(k=>k.includes('tabindex="0"')).includes('data-value="'+value+'"'))
-  if(id==='hidden')a.ok(nodes.every(k=>k.includes('aria-current="false"')))
+ for(const id of ['s0','s1','s2']){
+  state.selected=id;state.search=''
+  const html=show().shelf
+  a.equal(pills(html).length,0)
+  a.match(html,/class="page-control/)
+  a.match(html,/data-action="drawer"/)
  }
 })
 test('滑动和更新复用按钮时，键盘入口跟随所选任务；暂时失去当前项时仍可重返',()=>{
@@ -126,9 +125,9 @@ test('滑动和更新复用按钮时，键盘入口跟随所选任务；暂时�
   a.deepEqual(nodes.map(n=>n.tabIndex),items.map((t,i)=>t.id===id||!i&&id==='hidden'?0:-1))
  }
 })
-test('没有可读任务时收起旧切换带和页码，不再计算不存在的状态',()=>{
+test('没有可读任务时收起底栏页码，不再计算不存在的状态',()=>{
  const {show,state}=scene()
- a.ok(pills(show().shelf).length)
+ a.match(show().shelf,/class="page-control/)
  state.selected='';state.data=null
  const {shelf,notice}=show()
  a.equal(shelf,'');a.equal(notice,'')
@@ -203,7 +202,7 @@ test('手机正文空组保留一键跨组搜索和单独退出，不误选也�
  a.equal(state.selected,'s2')
  state.filter='all'
  const all=show()
- a.match(all.notice,/当前详情不在列表中/);a.match(all.shelf,/借阅记录/);a.match(all.shelf,/借阅图集/)
+ a.match(all.notice,/当前详情不在列表中/);a.match(all.shelf,/借阅记录/);a.match(all.shelf,/切换任务，已筛选 2 项/)
  state.filter='watch';state.search='无关'
  a.doesNotMatch(show().notice,/其他组/)
 })

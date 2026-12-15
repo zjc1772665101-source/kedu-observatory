@@ -7,7 +7,7 @@ import {snapshot,stateOf,phases} from '../src/contract.mjs'
 
 // Pointer Events §4.1.3.2: after implicit touch capture, transfer fires lost on
 // the old *child* before got on #book. A cancellation or true loss still aborts.
-function fixture(filter='active'){
+function fixture(filter='active',area=''){
  const src=file=>readFileSync('src/'+file+'.js','utf8')
  const state={data:snapshot(examples()),view:'overview',filter,search:'',sort:'default',selected:'audio',newIds:new Set(),logs:{limit:30}}
  const v=src('views'),noop=()=>{},listeners={},nodes={},styles={removeProperty:noop,setProperty:noop}
@@ -16,7 +16,7 @@ function fixture(filter='active'){
  let capture=null
  Object.assign(book,{clientWidth:370,setPointerCapture(){capture=book},hasPointerCapture(){return capture===book},releasePointerCapture(){capture=null}})
  $('#peek').attachShadow=()=>layer
- const child={closest:selector=>selector==='#book,.page-control'?book:null}
+ const child={closest:selector=>selector==='#book,.page-control'||area&&selector.split(',').includes(area)?book:null}
  const document={hidden:false,addEventListener:(name,fn)=>listeners[name]=fn}
  const ctx={state,document,$,$$:()=>[],expanded:{matches:false},phases,stateOf,now:()=>Date.parse(state.data.observedAt),
   matchMedia:()=>({matches:false}),getSelection:()=>null,window:{addEventListener:noop,scrollTo:noop},innerWidth:390,scrollY:0,
@@ -76,3 +76,20 @@ test('task body: selectedSequence and swipe stay inside the visible active filte
  swipe({dx:145});assert.equal(state.selected,'demo')
 })
 
+
+test('协作两块贴片的空白、正文与底栏：原地轻触不翻，下一次横滑可进可退',()=>{
+ for(const area of ['.composer','.msg-stream','.quick-prompts','.policy-sheet','.page-control']){
+  const {swipe,state,selectedSequence}=fixture('active',area)
+  const [a,b]=selectedSequence().list
+  swipe({dx:0});assert.equal(state.selected,a.id)
+  swipe({dx:-116});assert.equal(state.selected,b.id,area)
+  swipe({dx:112});assert.equal(state.selected,a.id,area)
+  swipe({dx:44,dy:94});assert.equal(state.selected,a.id,area)
+ }
+})
+test('协作区只保护真实控件：文本、滑条、分段切换和输入框不翻页',()=>{
+ for(const area of ['.slide-track','[data-lens-track]','[data-glass-switch]','[role="slider"]','input','textarea','summary']){
+  const {swipe,state}=fixture('active',area),start=state.selected
+  assert.equal(swipe({dx:-136}),0,area);assert.equal(state.selected,start,area)
+ }
+})

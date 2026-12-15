@@ -18,7 +18,7 @@ function stage(){
   detail(){detailViews++},syncStepAge(){},hero(){shown++;screen=stateOf(t,at).stale?'过期':'可用'},
   Triage:{engaged:()=>prevent},Deck:{busy:()=>false},popup,beforeRead:()=>null,afterRead:()=>false,composing:false,buffered:()=>popup.open||prevent||drafts||state.view!=='overview',
   setInterval:fn=>{tick=fn},queueMicrotask:f=>f(),requestAnimationFrame:f=>f(),setTimeout:f=>f()}
- const code=slice(source,'function render({','function initialTask(')+slice(source,"let prevFlags=''","/* Personal marks")
+ const code=slice(source,'function readingSelection(','function buffered(')+slice(source,'function render({','function initialTask(')+slice(source,"let prevFlags=''","/* Personal marks")
  runInNewContext(code+'\n;render({actions:false})',view)
  return {t,state,stats:()=>[shown,detailViews,screen],popup,tick:x=>{at=x;tick()},resume:n=>hooks.get(n)?.(),select:x=>drafts=x,protect:x=>prevent=x}
 }

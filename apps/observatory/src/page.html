@@ -16,15 +16,14 @@ __PWA__
 <a href="#focus" class="skip">跳至任务详情</a>
 <header id="mast">
  <div class="mast-inner">
-  <div class="mast-brand-dock" data-lens="mast">
+  <div class="mast-brand-dock" data-lens="mast" data-no-pull>
    <button type="button" class="brand" data-action="portfolio" aria-label="刻度 · 任务总览" title="任务总览" aria-haspopup="dialog">
     <svg viewBox="0 0 28 28" fill="none" stroke-width="3.2" stroke-linecap="round" aria-hidden="true"><path d="M4 19 7 9M12 23 17 5" stroke="currentColor"/><path d="M22 19 25 9" stroke="var(--accent)"/></svg>
-    <span class="brand-name">刻度</span>
     </button>
    <nav id="pulseStrip" class="pulse-strip" aria-label="全局态势"></nav>
   </div>
   <div id="changes" aria-live="polite" aria-atomic="true"></div>
-  <div class="mast-dock" data-lens="mast">
+  <div class="mast-dock" data-lens="mast" data-no-pull>
    <div id="command"></div>
    <div id="sync"></div>
    <div id="ops" class="row"></div>
@@ -32,6 +31,7 @@ __PWA__
  </div>
 </header>
 <main id="page">
+ <div id="actionBanner"></div>
  <div id="notices"></div>
  <div id="board">
   <aside id="rail" aria-label="任务列表"></aside>
@@ -45,14 +45,17 @@ __PWA__
     </div>
     <div id="peek" aria-hidden="true" inert hidden></div>
    </div>
+   <div id="focusEmpty" hidden></div>
   </section>
+  <aside id="taskCollab" class="task-collab-host" aria-label="与洛及任务协作对话" hidden></aside>
  </div>
  <div id="nil"></div>
- <footer><span id="scope"></span><div class="foot-ops"><span id="opticsState" class="meta-note"></span><button type="button" data-action="about">关于刻度</button></div></footer>
+ <footer hidden aria-hidden="true"><span id="scope"></span><div class="foot-ops"><span id="opticsState" class="meta-note"></span></div></footer>
 </main>
 <dialog id="popup" aria-labelledby="dialogTitle"></dialog>
 <dialog id="markDialog" aria-labelledby="markTitle" aria-describedby="markTask markNote"></dialog>
 <aside id="studioDrawer" class="studio-drawer" data-lens="studio" aria-label="光境、自定义背景与 ASCII 工坊" hidden></aside>
+<div id="taskCollabBackdrop" class="collab-backdrop" hidden></div>
 <dialog id="wallPreview" aria-label="背景预览">
  <div class="wall-actions" data-lens="btn" data-no-pull>
   <button type="button" data-wall-return>显示界面</button>

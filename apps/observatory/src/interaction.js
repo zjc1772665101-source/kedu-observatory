@@ -5,11 +5,11 @@ const routeHint=k=>routeParams.get(k)??queryParams.get(k)
 const openingFilter=['all','active','watch','done'].includes(routeHint('filter'))?routeHint('filter'):'active'
 const state={
  cursor:'',navigated:false,unfolded:new Set(),newIds:new Set(),etag:'',failures:0,sort:'default',staleNotice:false,
- mode:VARIANT==='offline'?'sample':'live',data:null,selected:'',view:'overview',filter:openingFilter,search:'',logs:blankLogs(),reading:'made',bytes:0,
+ mode:VARIANT==='offline'?'sample':'live',data:null,selected:'',view:'overview',collabOpen:false,collabScope:'task',filter:openingFilter,search:'',logs:blankLogs(),reading:'made',bytes:0,
  link:VARIANT==='offline'?'static':'loading',checkedAt:null,pause:false,pending:null,lowMotion:false,theme:'paper',modal:''
 }
 const popup=$('#popup')
-let lastFocus=null,originAction='',notifyTimer,requestIndex=0,aborter=null,timer=null,importId=0,composing=false,pendingGlass=0
+let lastFocus=null,collabFocus=null,originAction='',notifyTimer,requestIndex=0,aborter=null,timer=null,importId=0,composing=false,pendingGlass=0
 const safePrefs={get:k=>{try{return localStorage.getItem('ke-v1-'+k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem('ke-v1-'+k,v)}catch{}}}
 function toast(text,primary=false,source=''){
  const sheet=popup.open&&$('#dialogStatus')
@@ -38,14 +38,23 @@ function paintGlass(full=false){
  })
 }
 const paletteTable={
- paper:['霁纸柔彩','Sun','#f4efe6'],cedar:['青釉润玉','Layers','#e8eee8'],peach:['杏仁陶粉','Sun','#fae8df'],
- night:['夜墨松石','Moon','#121615'],ember:['乌木琥珀','Moon','#1a1411'],starry:['星空','Sparkles','#030303']
+ paper:['霁纸柔彩','Sun','#eae5dc'],cedar:['青釉润玉','Layers','#e1e8e4'],mist:['岚雾冰川','Sun','#e5e9ef'],peach:['杏烟素粉','Sun','#ede4e1'],ivory:['皎月霜白','Sun','#efeeec'],
+ starry:['素墨星河','Sparkles','#0a0a0b'],night:['苍松黛墨','Moon','#0b0e0d'],slate:['沧溟幽蓝','Moon','#0b0d10'],plum:['紫檀暮霭','Moon','#0e0c0e'],ember:['沉香玄墨','Moon','#0e0d0c']
+}
+const preferredDarkTheme=()=>{
+ const saved=safePrefs.get('darkTheme')
+ return saved&&Object.hasOwn(paletteTable,saved)&&isDarkPalette(saved)?saved:'starry'
+}
+const preferredLightTheme=()=>{
+ const saved=safePrefs.get('lightTheme')
+ return saved&&Object.hasOwn(paletteTable,saved)&&!isDarkPalette(saved)?saved:'paper'
 }
 function theme(next,reset=false){
  if(!Object.hasOwn(paletteTable,next))next='paper'
  if(!reset&&state.theme===next&&document.documentElement.dataset.theme===next)return false
  Motion.stop();Glass.retint?.()
  state.theme=next;document.documentElement.dataset.theme=next;safePrefs.set('theme',next)
+ if(typeof isDarkPalette==='function')safePrefs.set(isDarkPalette(next)?'darkTheme':'lightTheme',next)
  $('meta[name="theme-color"]').content=paletteTable[next][2]
  if(typeof Ambient!=='undefined'){
   if(reset)Ambient.resetStudio()
@@ -58,6 +67,7 @@ function theme(next,reset=false){
 function motion(off){if(off){Motion.stop();stopReplay()}state.lowMotion=off;safePrefs.set('motion',off?'1':'0');Glass.set(off)}
 function dialog(title,html,kind,drawer=false,tools=''){
  Deck.cancel();stopReplay();clearSlip()
+ if(state.collabOpen&&!expanded.matches)closeCollab(false)
  if(state.modal==='map')observationWindow.tape=null
  if(!popup.open){lastFocus=document.activeElement;originAction=lastFocus?.dataset?.action||''}
  if(state.modal==='settings'&&(kind==='data'||kind==='about')){
@@ -296,7 +306,7 @@ function restoreAnchor(){
   if(info.start!=null&&typeof q.setSelectionRange==='function')q.setSelectionRange(info.start,info.end)
  }
 }
-function render({same=false,actions=true,clockOnly=false,prior=null,retain=false}={}){
+function render({same=false,actions=true,clockOnly=false,prior=null,retain=false,thread=false}={}){
  clockDeferred=state.staleNotice=false
  prevFlags=clockFlags()
  const refocus=same?restoreAnchor():()=>{}
@@ -314,8 +324,9 @@ function render({same=false,actions=true,clockOnly=false,prior=null,retain=false
   if(!patched)$('#rail').innerHTML=expanded.matches?sidebar():''
   selection(same)
   if(retain)syncStepAge(t)
-  else{hero(t);if(!clockOnly)detail(t)}
+  else{hero(t);if(!clockOnly)detail(t,false,thread)}
   if((retain||patched)&&typeof Collab!=='undefined')Collab.refreshPanel()
+  if(typeof syncEmptyStage==='function'&&typeof visibleTasks==='function')syncEmptyStage(visibleTasks())
   const fresh=$('#tasks')
   if(fresh&&!park?.(fresh))fresh.scrollTop=lastScroll
   if(!same&&expanded.matches)revealSelection()
@@ -435,7 +446,7 @@ function samePage(prev,data){
  const count=events=>events.reduce((n,e)=>n+(e.taskId===prev.id),0)
  return count(data.events)===count(state.data.events)
 }
-function setData(data,keep=false){
+function setData(data,keep=false,thread=false){
  const prev=task(),before=prev?.phase
  const prior=keep&&currentEdition(prev,data)?state.data:null,retain=prior&&samePage(prev,data)
  observationWindow.tape=null
@@ -443,23 +454,133 @@ function setData(data,keep=false){
  state.data=data;state.bytes=new TextEncoder().encode(JSON.stringify(data)).length;state.pending=null;state.staleNotice=false
  if(!keep){state.filter=openingFilter;state.search=''}
  if(!keep||!task()){
-  const linked=!keep&&data.tasks.find(t=>t.id===routeHint('task'))
+  const linked=keep?null:data.tasks.find(t=>t.id===routeHint('task'))
   if(linked&&!visibleTasks().includes(linked))state.filter='all'
   state.selected=linked?.id||initialTask();state.view='overview';state.logs=blankLogs();state.reading='made'
  }
- render({same:keep,actions:!keep,prior,retain});Motion.update(prev,before,keep)
+ render({same:keep,actions:!keep,prior,retain,thread});Motion.update(prev,before,keep)
  if(keep&&task()?.phase!==before&&task()){
   $('#spoken').textContent=task().title+' · '+phaseFor(task())
   if(['blocked','failed'].includes(before)&&!['blocked','failed'].includes(task().phase)||task().phase==='accepted')requestAnimationFrame(()=>Glass.pulse($('.page-control')||$('.hero-glass')))
  }
- if(state.mode==='live'&&typeof Collab!=='undefined')Collab.syncLive()
+ if(state.mode==='live'&&typeof Collab!=='undefined'){Collab.syncLive();Collab.syncGlobalChat?.()}
  if(state.mode==='live'&&typeof Triage!=='undefined')Triage.sync()
 }
+const LIVE_CACHE_KEY='ke-v1-live-cache'
+function saveLiveCache(record){
+ try{
+  if(typeof sessionStorage==='undefined'||!record||VARIANT!=='private')return
+  const raw=JSON.stringify(record)
+  if(raw.length<350000)sessionStorage.setItem(LIVE_CACHE_KEY,raw)
+ }catch{}
+}
+function loadLiveCache(){
+ try{
+  if(typeof sessionStorage==='undefined'||VARIANT!=='private')return null
+  const raw=sessionStorage.getItem(LIVE_CACHE_KEY)
+  if(!raw)return null
+  const parsed=snapshot(JSON.parse(raw))
+  return parsed?.tasks?.length?parsed:null
+ }catch{return null}
+}
+function clearLiveCache(){try{if(typeof sessionStorage!=='undefined')sessionStorage.removeItem(LIVE_CACHE_KEY)}catch{}}
+const gridThreeCol=typeof matchMedia==='function'?matchMedia('(min-width: 1200px)'):{matches:true}
+function fitCollabViewport(){
+ const host=$('#taskCollab'),vp=typeof window!=='undefined'?window.visualViewport:null
+ if(!host||!state.collabOpen)return
+ if(!vp||expanded.matches){
+  host.style.removeProperty('--collab-vh');host.style.removeProperty('--collab-key')
+  return
+ }
+ const scaled=Math.abs(vp.scale-1)>.02
+ host.style.setProperty('--collab-vh',scaled?'100dvh':Math.round(vp.height)+'px')
+ host.style.setProperty('--collab-key',scaled?'0px':Math.max(0,Math.round(innerHeight-vp.height-vp.offsetTop))+'px')
+}
+function syncCollabChrome(){
+ const host=$('#taskCollab'),backdrop=$('#taskCollabBackdrop')
+ if(!host)return
+ const hasTarget=!!task()||(state.collabScope==='global'&&state.mode==='live'&&document.documentElement?.dataset?.luoChat==='on')
+ const open=!!state.collabOpen&&hasTarget
+ const emptyGlobal=open&&!task()&&state.collabScope==='global'
+ const overlay=open&&(!gridThreeCol.matches||emptyGlobal)
+ const mobile=open&&!expanded.matches
+ host.hidden=!open
+ if(backdrop)backdrop.hidden=!overlay
+ document.body.classList[open?'add':'remove']('collab-open')
+ document.body.classList[mobile?'add':'remove']('collab-modal')
+ document.body.classList[overlay&&!mobile?'add':'remove']('collab-drawer-mid')
+ document.body.classList[emptyGlobal?'add':'remove']('collab-global-empty')
+ if(overlay){
+  host.setAttribute?.('role','dialog');host.setAttribute?.('aria-modal','true');host.setAttribute?.('aria-labelledby','collabSheetTitle')
+ }else{
+  host.removeAttribute?.('role');host.removeAttribute?.('aria-modal');host.removeAttribute?.('aria-labelledby')
+ }
+ for(const btn of $$('[data-action="taskCollab"],.mast-chat-btn')){
+  btn.classList.toggle('active',open)
+  btn.setAttribute('aria-expanded',String(open))
+ }
+ fitCollabViewport()
+}
+function openCollab(focusDraft=false,scope=null){
+ const host=$('#taskCollab')
+ if(!host)return
+ const chatOn=state.mode==='live'&&document.documentElement?.dataset?.luoChat==='on'
+ if(scope==='global'&&chatOn)state.collabScope='global'
+ else if(scope==='task'&&task())state.collabScope='task'
+ else if(!task()&&chatOn)state.collabScope='global'
+ const target=typeof Collab!=='undefined'?(Collab.activeTarget?.()||task()):task()
+ if(!target)return
+ Deck.cancel();stopReplay()
+ if(popup.open)dismiss(false)
+ if(typeof Studio!=='undefined'&&Studio.isOpen())Studio.close()
+ if(!state.collabOpen){
+  collabFocus=document.activeElement
+  state.collabOpen=true
+  if(typeof window!=='undefined'){
+   window.visualViewport?.addEventListener('resize',fitCollabViewport)
+   window.visualViewport?.addEventListener('scroll',fitCollabViewport)
+  }
+ }
+ syncCollabChrome()
+ if(typeof Collab!=='undefined')Collab.mountHost(target)
+ paintGlass()
+ if(focusDraft){
+  const draft=host.querySelector('#collabDraft')
+  if(draft&&!draft.disabled)draft.focus({preventScroll:true})
+  else host.querySelector('[data-action="closeCollab"]')?.focus({preventScroll:true})
+ }else{
+  host.querySelector('[data-action="closeCollab"]')?.focus({preventScroll:true})
+ }
+}
+function closeCollab(restoreFocus=true){
+ const host=$('#taskCollab')
+ if(!state.collabOpen&&(!host||host.hidden!==false))return
+ state.collabOpen=false
+ if(typeof window!=='undefined'){
+  window.visualViewport?.removeEventListener('resize',fitCollabViewport)
+  window.visualViewport?.removeEventListener('scroll',fitCollabViewport)
+ }
+ syncCollabChrome()
+ if(host)host.innerHTML=''
+ paintGlass()
+ if(restoreFocus){
+  const target=collabFocus?.isConnected?collabFocus:$(expanded.matches?'.task-collab-trigger':'.task-chat-fab')
+  target?.focus({preventScroll:true})
+ }
+ collabFocus=null
+ if(typeof Ambient!=='undefined')Ambient.wake?.()
+}
+function toggleCollab(scope='task'){
+ if(state.collabOpen&&(!scope||state.collabScope===scope))closeCollab(true)
+ else openCollab(false,scope)
+}
 function resetAll(){
+ clearLiveCache()
  if(typeof clearLuoChat==='function')clearLuoChat()
+ if(typeof closeCollab==='function')closeCollab(false)
  Deck.clear();if(typeof Triage!=='undefined')Triage.clear();if(typeof Collab!=='undefined')Collab.clear()
  state.unfolded.clear();pausePoll();importId++;dismiss(false);Glass.stopAll();Motion.stop();stopReplay()
- state.newIds.clear();state.cursor='';state.etag='';state.failures=0;state.filter=openingFilter;state.sort='default'
+ state.newIds.clear();state.cursor='';state.etag='';state.failures=0;state.filter=openingFilter;state.sort='default';state.collabScope='task'
  state.navigated=false;state.reading='made';state.staleNotice=false;composing=false;lastFocus=null;originAction='';prevFlags=''
  if(typeof observationWindow!=='undefined'){observationWindow.span='day';observationWindow.at=0;observationWindow.cursor=null;observationWindow.page=24;observationWindow.tape=null;observationWindow.back=null;observationWindow.alerts=false}
  state.data=null;state.pending=null;state.checkedAt=null;state.bytes=0;state.selected='';state.view='overview';state.search='';state.logs=blankLogs();state.pause=false
@@ -470,7 +591,15 @@ function sample(){
  resetAll();state.mode='sample';state.link='static';state.checkedAt=new Date().toISOString();setData(snapshot(examples()))
 }
 function startLive(){
- resetAll();state.mode='live';state.link='loading';render();refresh(false)
+ const cached=loadLiveCache()
+ resetAll();state.mode='live';state.link='loading'
+ if(cached){
+  saveLiveCache(cached)
+  setData(cached,false)
+ }else{
+  render()
+ }
+ refresh(false)
 }
 async function importFile(file){
  if(!file)return
@@ -505,8 +634,32 @@ function retryDelay(){return Math.min(30,5*2**Math.max(0,state.failures-1))*1000
 function planPoll(){clearTimeout(timer);timer=null
  if(state.mode==='live'&&!state.pause&&!document.hidden&&!['auth','denied'].includes(state.link))timer=setTimeout(()=>refresh(false),retryDelay())
 }
-function buffered(){
- return !!state.data&&(Triage.engaged()||Deck.busy()||popup.open||!!window.getSelection()?.toString()||state.view==='history'||state.view==='evidence'||state.view==='collab'||!!replayTimer||!!state.cursor||window.scrollY>70||composing||['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))
+// Reading is not a pause. Keep a composer mounted on same-attempt updates;
+// only hold a new version during an actual conflict, gesture or selection.
+function sameConversation(record){
+ if(!(state.collabOpen||state.view==='collab')||!record)return false
+ const prior=task(),next=prior&&record.tasks.find(t=>t.id===prior.id)
+ return !!next&&next.attempt===prior.attempt&&next.actor.name===prior.actor.name&&terminal.has(prior.phase)===terminal.has(next.phase)
+}
+// A textarea owns its own selection. Chromium can project the selected
+// text onto its wrapper after blur; only a selection in the page itself
+// needs the old view. Don't treat the wrapper as a document highlight.
+function readingSelection(s=window.getSelection()){
+ if(!s?.toString())return false
+ const owner=s.anchorNode
+ return !((state.collabOpen||state.view==='collab')&&owner&&owner===s.focusNode&&owner.matches?.('.compose-input'))
+}
+function buffered(record=state.pending){
+ if(!state.data)return false
+ if(state.pause||document.hidden||Triage.engaged()||Deck.busy()||popup.open||!!replayTimer||
+    typeof LuoPhotos!=='undefined'&&LuoPhotos.viewing())return true
+ const el=document.activeElement
+ if(el?.id==='collabDraft'&&sameConversation(record))return false
+ return readingSelection()||composing||['INPUT','SELECT','TEXTAREA'].includes(el?.tagName)
+}
+function absorbPending(){
+ if(!state.pending||state.mode!=='live'||state.link!=='ok'||buffered())return false
+ mergeFeed(state.pending,true);return true
 }
 async function refresh(manual){
  if(state.mode!=='live'||aborter||(!manual&&(state.pause||document.hidden)))return
@@ -533,6 +686,7 @@ async function refresh(manual){
    error='bad'
    if(!state.etag||response.headers.get('etag')!==state.etag||(!state.pending&&!state.data))throw Error('NO_BASE')
    state.failures=0;state.checkedAt=new Date().toISOString();state.link='ok';syncLine()
+   if(state.pending&&absorbPending())return
    if(before!=='ok'&&!buffered()&&task())paintGlass()
    if(typeof Collab!=='undefined')Collab.syncLive()
    if(manual)toast('已核对版本，没有新记录',false,'read')
@@ -551,16 +705,19 @@ async function refresh(manual){
   state.failures=0;state.etag=v.tasks.length?(response.headers.get('etag')||''):''
   state.checkedAt=new Date().toISOString();state.link=v.tasks.length?'ok':'none'
   if(record!==previous){
+   if(typeof saveLiveCache==='function')saveLiveCache(record)
    // A real first arrival should follow the same task link and opening
    // filter as a direct visit. There is no reading position to protect.
    const first=!state.data?.tasks.length&&record.tasks.length>0
-   if(!first&&buffered()){state.pending=record;syncLine();if(typeof Collab!=='undefined'){Collab.refreshPanel();Collab.syncLive()}}
-   else setData(record,!first&&!!state.data)
+   if(!first&&buffered(record)){state.pending=record;syncLine();if(typeof Collab!=='undefined'){Collab.refreshPanel();Collab.syncLive()}}
+   else if(!first&&state.data)mergeFeed(record,true)
+   else setData(record,false)
   }else{
    // The same empty revision may be the first valid response after a failure.
    if(before!==state.link&&!state.data?.tasks.length)render({same:true,actions:false})
    else syncLine()
    if(typeof Collab!=='undefined')Collab.syncLive()
+   if(state.pending&&absorbPending())return
    if(before!=='ok'&&!buffered()&&task())paintGlass()
   }
   if(manual)toast(record===previous?'已读取，记录没有变化':state.pending?'已收到更新，当前阅读位置不变':'已读取最新记录',false,'read')
@@ -597,25 +754,48 @@ function pause(){
  stopReplay();state.pause=!state.pause
  if(state.pause)pausePoll()
  ops();syncLine();if(typeof Collab!=='undefined')Collab.refreshPanel();if(task()&&!buffered())hero(task());paintGlass()
- if(!state.pause)refresh(false)
+ if(!state.pause){refresh(false);if(typeof visibleChat!=='undefined')visibleChat?.resume()}
  if(state.modal==='data')return
  $('[data-action=pause]')?.focus({preventScroll:true})
  toast(state.pause?'只暂停本页刷新，不会停止后台任务。':'已恢复自动刷新')
 }
 function pending(){
- if(!state.pending)return
- const record=state.pending,anchor=beforeRead()||pinReading()
+ if(state.pending)mergeFeed(state.pending,false)
+}
+function mergeFeed(record,automatic){
+ const anchor=beforeRead()||pinReading()
  // advance() ensures no earlier task disappears within this stream.
  const arrivals=record.tasks.length-state.data.tasks.length
  if(anchor?.key&&(state.view==='overview'||state.view==='history')){
   const delta=record.events.filter(e=>e.taskId===state.selected).length-logsFor(task()).length
   state.logs.limit+=Math.max(0,delta)
  }
- setData(record,true)
+ setData(record,true,automatic&&sameConversation(record))
  const found=afterRead(anchor)
+ if(automatic)return
  if(!found&&state.view==='history')$('#logSearch')?.focus({preventScroll:true})
  if(arrivals>0){toast('收到 '+arrivals+' 个新任务'+(found?'，原阅读位置已保留':'，当前选择不变'));return}
  toast(found?'已合并新记录，保留阅读位置':'已更新当前视图')
+}
+function syncEmptyStage(visible){
+ const emptyHost=$('#focusEmpty'),book=$('#book'),sel=$('#selection')
+ if(!emptyHost||!book)return
+ const isEmpty=visible.length===0
+ if(!isEmpty){
+  emptyHost.hidden=true;emptyHost.innerHTML=''
+  book.hidden=false;if(sel)sel.hidden=false
+  return
+ }
+ book.hidden=true;if(sel)sel.hidden=true
+ const names={watch:'需关注',active:'进行中',done:'已完成',all:'全部',inbox:'待处理',later:'稍后处理',handled:'已处理'}
+ const q=state.search.trim(),total=all().length
+ const title=q?'没有找到匹配的任务':'「'+(names[state.filter]||'当前')+'」分组暂无任务'
+ const desc=q?'搜索关键词“'+q+'”在当前任务中无结果。':total?'全部共有 '+total+' 项任务，可切回「全部」查看或选择其他分组。':'当前还没有可展示的任务。'
+ const chatOn=state.mode==='live'&&document.documentElement.dataset.luoChat==='on'
+ const acts=(q?button('clearQuery','清除搜索','RotateCcw','secondary'):button('clearSearch','显示全部任务','List','secondary'))+
+  (chatOn?button('homeChat','与洛对话','MessagesSquare','primary'):'')
+ emptyHost.innerHTML='<section class="welcome focus-empty-card" data-lens="card"><span class="welcome-seal">'+icon(q?'SearchX':'Inbox',24)+'</span><h1>'+esc(title)+'</h1><p>'+esc(desc)+'</p><div class="dialog-actions">'+acts+'</div></section>'
+ emptyHost.hidden=false
 }
 function rowsOnly(followGroup=false,typing=false){
  if(!typing)Triage.syncFilter()
@@ -626,7 +806,7 @@ function rowsOnly(followGroup=false,typing=false){
  const follow=followGroup&&!popup.open&&!state.search&&visible.length&&!visible.includes(cur)
  if(!cur&&all().length){render();return}
  const sheet=popup.open&&state.modal==='drawer',list=$('#tasks')
- if(!list){selection();paintGlass();return}
+ if(!list){if(!sheet&&typeof syncEmptyStage==='function')syncEmptyStage(visible);selection();paintGlass();return}
  // Only the foreground needs to follow keystrokes. Reveal the final
  // group once, on dismissal, even if the user goes on to another sheet.
  if(sheet)popup.dataset.refreshShelf='1'
@@ -644,6 +824,7 @@ function rowsOnly(followGroup=false,typing=false){
   const {priority,content,hint}=orderChoice()
   st.setAttribute('aria-pressed',String(priority));st.title=hint;st.innerHTML=content
  }
+ if(!sheet&&typeof syncEmptyStage==='function')syncEmptyStage(visible)
  if(follow)Deck.select(visible[0].id,{immediate:true})
  else if(!sheet)selection()
  paintGlass()
@@ -652,17 +833,13 @@ function clearQuery(){
  const field=$('#taskSearch')
  state.search=''
  if(field)field.value=''
- rowsOnly();field?.focus({preventScroll:true})
+ rowsOnly(true);field?.focus({preventScroll:true})
 }
 function view(v,focusTarget=false){
  if(!task())return
- if(v==='collab'&&state.view==='collab'&&focusTarget){
-  const box=$('.composer')||$('.views');box?.scrollIntoView({block:'center',behavior:Glass.reduced()?'instant':'smooth'})
-  const draft=$('#collabDraft');if(draft&&!draft.disabled)draft.focus({preventScroll:true})
-  return
- }
+ if(v==='collab'){openCollab(focusTarget);return}
  const old=$('.views')?.getBoundingClientRect()
- const keys=['overview','history','evidence','collab'],dir=Math.sign(keys.indexOf(v)-keys.indexOf(state.view))
+ const keys=['overview','history','evidence'],dir=Math.sign(keys.indexOf(v)-keys.indexOf(state.view))
  Deck.cancel();stopReplay()
  state.view=v
  if(facts(task()).stale||facts(task()).noMovement){syncLine();hero(task())}
@@ -671,7 +848,7 @@ function view(v,focusTarget=false){
  if(focusTarget){
   const a=$('.view[aria-pressed=true]');a?.focus({preventScroll:true})
   const available=innerHeight-(expanded.matches?0:84)
-  const reserve=v==='collab'?Math.min(365,innerHeight*.48):v==='evidence'?225:140
+  const reserve=v==='evidence'?225:140
   if(old&&(old.top<0||old.bottom>available-reserve))$('.views')?.scrollIntoView({block:'start',behavior:Glass.reduced()?'instant':'smooth'})
  }
 }
@@ -711,6 +888,7 @@ let chatView=0,chatEpoch=0,visibleChat=null
 const chatDrafts=new Map()
 function clearLuoChat(){
  chatEpoch++;chatView++;chatDrafts.clear()
+ if(typeof LuoPhotos!=='undefined')LuoPhotos.clear()
  visibleChat?.close();visibleChat=null
 }
 function openLuoChat(t=null){
@@ -720,14 +898,14 @@ function openLuoChat(t=null){
  // Session only. Closing a sheet is not consent to discard a note. A change
  // of identity, file, data source or page always clears this map.
  if(!chatDrafts.has(key))chatDrafts.set(key,{text:'',busy:false,edit:0,receipts:new Map()})
- const draft=chatDrafts.get(key)
+ const draft=chatDrafts.get(key),photos=typeof LuoPhotos==='undefined'?null:LuoPhotos,photoKey='dialog:'+key
  visibleChat?.close()
  dialog(title,'<div class="luo-thread" role="log" aria-label="对话记录" tabindex="0"></div>'+
-  '<form class="luo-form"><label class="sr" for="luo-input">对洛说</label><textarea id="luo-input" rows="2" aria-describedby="luoSize" placeholder="'+(t?'围绕这个任务写点什么…':'对洛说…')+'" required></textarea>'+
+  '<form class="luo-form"><label class="sr" for="luo-input">对洛说</label><div class="compose-input"><textarea id="luo-input" rows="2" aria-describedby="luoSize" placeholder="'+(t?'围绕这个任务写点什么…':'对洛说…')+'"></textarea>'+(photos?.tools()||'')+'</div>'+(photos?.tray()||'')+
   '<div class="collab-issue" id="luoSize" role="status" data-luo-size hidden></div>'+
   '<div class="dialog-actions"><span class="luo-state" role="status">读取中</span>'+
   '<button type="button" data-luo-next hidden class="plain">看最新</button>'+
-  '<button type="button" data-luo-refresh class="plain">刷新</button>'+
+  '<button type="button" data-luo-refresh class="plain" hidden>重试</button>'+
   '<button type="submit" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter">发送</button></div></form>','luo-chat')
  const form=popup.querySelector('.luo-form'),list=popup.querySelector('.luo-thread'),status=form.querySelector('.luo-state'),field=form.querySelector('textarea')
  const latest=form.querySelector('[data-luo-next]'),refresh=form.querySelector('[data-luo-refresh]'),submit=form.querySelector('[type=submit]')
@@ -736,14 +914,23 @@ function openLuoChat(t=null){
  const stop=()=>{if(pollTimer){clearTimeout(pollTimer);pollTimer=0}}
  const nowVisible=()=>list.scrollHeight-list.clientHeight-list.scrollTop<36
  const bottom=()=>{following=true;list.scrollTop=list.scrollHeight;if(latest)latest.hidden=true}
+ // A quiet inbox can receive a new message from another device. Read it
+ // on the page cadence even after the final reply, with a faster active lane.
+ const scheduleChat=ms=>{
+  stop()
+  if(!active()||state.pause||document.hidden)return
+  pollTimer=setTimeout(()=>{pollTimer=0;if(active()&&!state.pause&&!document.hidden)read(false,true)},ms)
+ }
  const size=form.querySelector('[data-luo-size]')
  const buttons=()=>{
-  const problem=field.value&&originalIssue(field.value),off=!!(draft.busy||field.disabled||!field.value.trim()||problem)
+  const problem=field.value&&originalIssue(field.value),photo=photos?.get(photoKey)
+  const off=!!(draft.busy||field.disabled||photo?.pending||photo?.error||!field.value.trim()&&!photo?.image||problem)
+  photos?.paint(form,photoKey,!field.disabled,draft.busy||field.disabled)
   if(submit&&submit.disabled!==off)submit.disabled=off
   if(size&&size.textContent!==problem){size.textContent=problem;size.hidden=!problem;field.setAttribute?.('aria-invalid',String(!!problem))}
  }
  const stamp=s=>s&&Number.isFinite(Date.parse(s))?when(s,true):''
- const format=(name,msg,role,time,anchor)=>'<div data-line="'+esc(anchor)+'" class="luo-message '+role+'"><div><b>'+name+'</b>'+stamp(time)+'</div><p>'+esc(msg)+'</p></div>'
+ const format=(name,msg,role,time,anchor,image='')=>'<div data-line="'+esc(anchor)+'" class="luo-message '+role+'"><div><b>'+name+'</b>'+stamp(time)+'</div>'+(msg?'<p>'+esc(msg)+'</p>':'')+image+'</div>'
  function wakeLabel(w){
   if(w?.status==='delivered')return '已通知洛 · 待回复'
   if(w?.status==='queued')return '已保存 · 唤醒待补发'
@@ -760,7 +947,7 @@ function openLuoChat(t=null){
    if(same)run++
    const group=run&&!same?(run+1)+' 条 · ':''
    if(!same)run=0
-   return format('我',x.body,'mine',x.createdAt,x.id)+
+   return format('我',x.body,'mine',x.createdAt,x.id,photos?.markup(x))+
     (x.luo?format('洛',x.luo,'luo',x.luoAt,x.id+':luo'):'<div class="quiet luo-wait'+(same?' sr':'')+'">'+group+esc(wakeLabel(x.wake||draft.receipts.get(x.id)))+'</div>')+
     (x.child?format('子代理 · 洛转发',x.child,'child',x.childAt,x.id+':child'):'')
   }).join('')||'<p class="quiet luo-empty">还没有消息</p>'
@@ -770,6 +957,7 @@ function openLuoChat(t=null){
   const anchor=pinned?null:Array.from(list.children).find(c=>c.dataset.line&&c.offsetTop+c.offsetHeight>y)
   const at=anchor?.dataset.line,dy=anchor?anchor.offsetTop-y:0
   list.innerHTML=painted=html
+  photos?.observe(list,({id})=>request('image',{id}))
   if(pinned)bottom()
   else{
    const moved=at&&Array.from(list.children).find(c=>c.dataset.line===at)
@@ -799,13 +987,18 @@ function openLuoChat(t=null){
    if(!active()||seq!==ticket)return
    if(q.thread!==thread||q.attempt!==attempt||!Array.isArray(q.items))throw Error('RECEIPT')
    draw(q.items,force)
+   refresh.hidden=!state.pause;refresh.textContent='刷新'
    field.disabled=!!q.readOnly
    buttons()
-   status.textContent=q.readOnly?'任务已结束':draft.busy?'保存中':draft.error||(q.items.length===20?'最近 20 条':'')
+   status.textContent=q.readOnly?'任务已结束':draft.busy?'保存中':draft.error||(state.pause?'已暂停自动刷新':q.items.length===20?'最近 20 条':'')
    const hasPending=q.items.some(x=>!x.luo)
-   if(!q.readOnly&&hasPending&&!document.hidden)pollTimer=setTimeout(()=>{if(!document.hidden)read(false,true)},3000)
+   if(!q.readOnly)scheduleChat(hasPending?3000:5000)
   }catch(e){
-   if(active()&&ticket===seq&&e.message!=='IDENTITY')status.textContent=force?'已保存 · 记录待刷新':'未能读取，请刷新'
+   if(active()&&ticket===seq&&e.message!=='IDENTITY'){
+    refresh.hidden=false;refresh.textContent='重试'
+    status.textContent=force?'已保存 · 记录待刷新':state.pause?'未能读取，请刷新':'读取失败 · 正在重试'
+    scheduleChat(5000)
+   }
   }finally{if(active()&&ticket===seq)refresh.disabled=false}
  }
  const acknowledge=async(success,unchanged)=>{
@@ -819,15 +1012,17 @@ function openLuoChat(t=null){
  // a receipt arrives. Resolve only the send's own draft in the same session.
  async function send(e){
   e.preventDefault()
-  if(!active()||draft.busy||field.disabled||!field.value.trim()||originalIssue(field.value))return
-  const body=field.value,edit=draft.edit
-  if(body!==draft.sentText||!draft.key){draft.key=crypto.randomUUID();draft.sentText=body}
+  const photo=photos?.get(photoKey),image=photo?.image
+  if(!active()||draft.busy||field.disabled||photo?.pending||photo?.error||!field.value.trim()&&!image||originalIssue(field.value))return
+  const body=image&&!field.value.trim()?'':field.value,edit=draft.edit
+  if(body!==draft.sentText||draft.sentPhoto!==image?.sha256||!draft.key){draft.key=crypto.randomUUID();draft.sentText=body;draft.sentPhoto=image?.sha256}
   draft.text=body;draft.error='';draft.busy=true;buttons();status.textContent='保存中'
   let ok=false,unchanged=false
   try{
-   const r=await request('send',{key:draft.key,body})
+   const r=await request('send',{key:draft.key,body,...(image?{image}:{})})
    if(session!==chatEpoch)return
-   if(r.item?.thread!==thread||r.item?.attempt!==attempt||r.item?.body!==body)throw Error('RECEIPT')
+   if(r.item?.thread!==thread||r.item?.attempt!==attempt||r.item?.body!==body||r.item.image?.sha256!==image?.sha256)throw Error('RECEIPT')
+   photos?.consume(photoKey,image,r.item.id)
    const wake=r.item.wake??r.wake
    if(wake&&r.item.id){
     draft.receipts.set(r.item.id,wake)
@@ -864,11 +1059,13 @@ function openLuoChat(t=null){
  }
  draft.ack=acknowledge
  visibleChat={serial,close:stopChatPoll,resume:()=>read(false,true)}
+ photos?.bind(form,photoKey,buttons)
  field.value=draft.text;buttons()
  if(draft.range)field.setSelectionRange?.(...draft.range)
  if(draft.top>0)field.scrollTop=draft.top
  if(draft.busy)status.textContent='保存中'
  form.addEventListener('input',e=>{
+  if(e.target!==field)return
   followDraftTail(field,draft.text,e)
   remember();draft.edit++;buttons()
   if(draft.error){draft.error='';status.textContent=''}
@@ -941,17 +1138,55 @@ document.addEventListener('click',e=>{
  case 'studioTheme':if(theme(v)&&typeof Studio!=='undefined')Studio.syncLiveReadout();break
  case 'studioClarity':if(typeof Ambient!=='undefined'){Ambient.setConfig({glassClarity:v});Studio.syncLiveReadout()}break
  case 'studioPhysics':if(typeof Ambient!=='undefined'){Ambient.setConfig({glassPhysics:v});Studio.syncLiveReadout();Glass.nod(b,.24)}break
+ case 'studioWallToggle':
+  if(typeof Ambient!=='undefined'){
+   const cur=Ambient.getConfig()
+   if(cur.bgMode!=='mineral'){
+    state.lastWallMode=cur.bgMode
+    Ambient.setConfig({bgMode:'mineral'})
+   }else{
+    const target=state.lastWallMode&&state.lastWallMode!=='mineral'&&(state.lastWallMode!=='image'||cur.hasCustomImage)?state.lastWallMode:'art'
+    if(target==='art'&&cur.bgPreset==='pixel_cosmos'&&!isDarkPalette(state.theme))theme(preferredDarkTheme())
+    Ambient.setConfig({bgMode:target})
+   }
+   Studio.syncLiveReadout()
+  }
+  break
  case 'studioBgMode':
   if(typeof Ambient!=='undefined'){
    if(v==='image'&&!Ambient.getConfig().hasCustomImage){$('#bgFile')?.click()}
-   else{Ambient.setConfig({bgMode:v});Studio.syncLiveReadout()}
+   else{
+    const cur=Ambient.getConfig(),darkNow=isDarkPalette(state.theme),patch={bgMode:v}
+    if(v!=='mineral')state.lastWallMode=v
+    if(v==='solid'&&(Ambient.hexLuma(cur.bgSolid)<.42)!==darkNow){
+     patch.bgSolid=darkNow?'#101011':'#eae5dc'
+    }else if(v==='gradient'&&((Ambient.hexLuma(cur.bgColorA)+Ambient.hexLuma(cur.bgColorB))*.5<.42)!==darkNow){
+     patch.bgColorA=darkNow?'#101114':'#ece7de'
+     patch.bgColorB=darkNow?'#171a20':'#dbe4e0'
+    }
+    Ambient.setConfig(patch);Studio.syncLiveReadout()
+   }
   }
   break
- case 'studioBgPreset':if(typeof Ambient!=='undefined'){Ambient.setConfig({bgMode:'art',bgPreset:v});Studio.syncLiveReadout()}break
+ case 'studioBgPreset':
+  if(typeof Ambient!=='undefined'){
+   const cur=Ambient.getConfig()
+   if(cur.bgMode==='art'&&cur.bgPreset===v){
+    state.lastWallMode='art'
+    Ambient.setConfig({bgMode:'mineral'})
+   }else{
+    state.lastWallMode='art'
+    if(v==='pixel_cosmos'&&!isDarkPalette(state.theme))theme(preferredDarkTheme())
+    Ambient.setConfig({bgMode:'art',bgPreset:v})
+   }
+   Studio.syncLiveReadout()
+  }
+  break
+ case 'studioBgMotion':if(typeof Ambient!=='undefined'){Ambient.setConfig({bgMotion:!Ambient.getConfig().bgMotion});Studio.syncLiveReadout()}break
  case 'studioSolidSwatch':
   if(typeof Ambient!=='undefined'){
    const darkWant=Ambient.hexLuma(v)<.42
-   if(darkWant!==isDarkPalette(state.theme))theme(darkWant?'night':'paper')
+   if(darkWant!==isDarkPalette(state.theme))theme(darkWant?preferredDarkTheme():preferredLightTheme())
    Ambient.setConfig({bgMode:'solid',bgSolid:v});Studio.syncLiveReadout()
   }
   break
@@ -961,10 +1196,28 @@ document.addEventListener('click',e=>{
    const p=Ambient.GRADIENT_PRESETS[Number(v)]
    if(p){
     const darkWant=(Ambient.hexLuma(p[0])+Ambient.hexLuma(p[1]))*.5<.42
-    if(darkWant!==isDarkPalette(state.theme))theme(darkWant?'night':'paper')
+    if(darkWant!==isDarkPalette(state.theme))theme(darkWant?preferredDarkTheme():preferredLightTheme())
     Ambient.setConfig({bgMode:'gradient',bgColorA:p[0],bgColorB:p[1],bgAngle:p[2]})
     const angEl=$('#stBgAngle'),angVal=$('#stBgAngleVal')
     if(angEl)angEl.value=String(p[2]);if(angVal)angVal.textContent=p[2]+'°'
+    Studio.syncLiveReadout()
+   }
+  }
+  break
+ case 'studioGradSwap':
+  if(typeof Ambient!=='undefined'){
+   const c=Ambient.getConfig()
+   Ambient.setConfig({bgMode:'gradient',bgColorA:c.bgColorB,bgColorB:c.bgColorA})
+   Studio.syncLiveReadout()
+  }
+  break
+ case 'studioGradAngle':
+  if(typeof Ambient!=='undefined'){
+   const n=Number(v)
+   if(Number.isFinite(n)){
+    Ambient.setConfig({bgMode:'gradient',bgAngle:n})
+    const angEl=$('#stBgAngle'),angVal=$('#stBgAngleVal')
+    if(angEl)angEl.value=String(n);if(angVal)angVal.textContent=Math.round(n)+'°'
     Studio.syncLiveReadout()
    }
   }
@@ -1018,7 +1271,36 @@ document.addEventListener('click',e=>{
  case 'mergeLines':Collab.mergeLines();break
  case 'carryDraft':Collab.carryDraft();break
  case 'collabKind':Collab.setKind(v);break
- case 'collabSend':if(task())Collab.send(task().id);break
+ case 'collabScope':Collab.setScope?.(v);break
+ case 'collabToggleMemo':Collab.toggleMemo?.();break
+ case 'collabTogglePolicy':Collab.togglePolicyDrawer?.();break
+ case 'collabSendRetry':Collab.retryFailedSend?.();break
+ case 'collabCopy':{
+  const txt=b.dataset.copy||''
+  if(txt){navigator.clipboard?.writeText(txt).then(()=>toast('已复制原话')).catch(()=>toast('复制失败'))}
+  b.closest('.msg-bubble')?.classList.remove('show-tools')
+  break
+ }
+ case 'collabQuote':{
+  Collab.quoteIntoDraft?.(b.dataset.quote||'')
+  b.closest('.msg-bubble')?.classList.remove('show-tools')
+  break
+ }
+ case 'collabSend':{const cur=Collab.activeTarget?.()||task();if(cur)Collab.send(cur.id);break}
+ case 'logChip':{
+  stopReplay();state.cursor=''
+  state.logs={...blankLogs(),panel:false}
+  if(v==='problems')state.logs.kind='problems'
+  else if(v==='luo')state.logs.actor='洛'
+  else if(v==='owner')state.logs.actor='我'
+  refreshLog(true)
+  break
+ }
+ case 'scrollLatest':{
+  const list=$('#eventList')
+  if(list)list.scrollIntoView({block:'start',behavior:Glass.reduced()?'instant':'smooth'})
+  break
+ }
  case 'policyToggle':Collab.togglePolicy();break
  case 'policyStale':Collab.toggleStale();break
  case 'policyInterval':Collab.setIntervalMin(v);break
@@ -1034,7 +1316,7 @@ document.addEventListener('click',e=>{
  case 'mapMore':{const m=observationWindow,k=m.page;m.page+=24;mapEntries();document.querySelectorAll('.ribbon-row')[k]?.focus({preventScroll:true});break}
  case 'mapEvent':mapEvent(v);break
  case 'jump':jump();break
- case 'jumpTo':dismiss(false);if(['overview','history','evidence','collab'].includes(v))view(v,true);else if(v==='data')dataDialog();else if(v==='portfolio')showPortfolio();else if(v==='homeChat'||v==='luoChat')openLuoChat(null);else settingsDialog();break
+ case 'jumpTo':dismiss(false);if(['overview','history','evidence'].includes(v))view(v,true);else if(v==='collab')openCollab(true,'task');else if(v==='data')dataDialog();else if(v==='portfolio')showPortfolio();else if(v==='homeChat'||v==='luoChat')openCollab(true,'global');else settingsDialog();break
  case 'ticket':case 'traceOpen':showTicket(v);break
  case 'proof':showProof(v);break
  case 'locate':locate(v);break
@@ -1054,7 +1336,7 @@ document.addEventListener('click',e=>{
  case 'incident':state.cursor='';state.logs=blankLogs();state.logs.kind='problems';view('history',true);$('.views')?.scrollIntoView({block:'start'});break
  case 'step':showStep(v);break
  case 'material':theme(v);syncPreferences();break
- case 'theme':theme(isDarkPalette(state.theme)?'paper':'night');syncPreferences();break
+ case 'theme':theme(isDarkPalette(state.theme)?'paper':preferredDarkTheme());syncPreferences();break
  case 'motion':Deck.cancel();motion(!state.lowMotion);syncPreferences();break
  case 'sample':sample();break
  case 'file':$('#file').click();break
@@ -1071,23 +1353,61 @@ document.addEventListener('click',e=>{
   if(b.classList.contains('queue-more'))($('#tasks .task-card')||$('#phoneNav .ribbon-pill')||$('#phoneNav .shelf-scope'))?.focus({preventScroll:true})
   break
  }
+ case 'personalPick':{
+  const pf=$('#personalFilter');if(pf)pf.open=false
+  state.filter=v||'active';rowsOnly(true)
+  break
+ }
  case 'clearQuery':clearQuery();break
- case 'clearSearch':state.search='';state.filter='all';if($('#taskSearch'))$('#taskSearch').value='';rowsOnly();$('#taskSearch')?.focus();break
+ case 'clearSearch':state.search='';state.filter='all';if($('#taskSearch'))$('#taskSearch').value='';rowsOnly(true);$('#taskSearch')?.focus();break
  case 'reading':{
   const summary=switchReading(task(),$('#hero .kpis'))
   if(!summary)break
   Motion.animate($('#hero .digit'),[{opacity:.58,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],225)
   $('#spoken').textContent=summary;break
  }
- case 'luoChat':case 'homeChat':openLuoChat(null);break
- case 'taskChat':if(task()?.id===v)view('collab',true);break
+ case 'luoChat':case 'homeChat':if($('#taskCollab')&&typeof Collab!=='undefined')openCollab(true,'global');else openLuoChat(null);break
+ case 'taskCollab':toggleCollab('task');break
+ case 'closeCollab':closeCollab(true);break
+ case 'taskChat':if(task()?.id===v)openCollab(true,'task');break
  case 'view':view(v,true);break
  case 'forStep':case 'forActor':dismiss(false);state.cursor='';state.logs=blankLogs();state.logs.open=true;state.logs[a==='forStep'?'step':'actor']=v;view('history',true);$('.views')?.scrollIntoView({block:'start'});break
  case 'more':{const old=state.logs.limit;state.logs.limit+=30;refreshLog(false);const i=$$('#eventList li')[old];if(i){i.tabIndex=-1;i.focus({preventScroll:true})}break}
  case 'clearEvents':stopReplay();state.cursor='';state.logs={...blankLogs(),panel:true};detail(task());paintGlass();$('#logSearch')?.focus({preventScroll:true});break
  }
 })
-popup.addEventListener('cancel',e=>{e.preventDefault();if(state.returnSettings)settingsBack();else dismiss()})
+ $('#taskCollabBackdrop')?.addEventListener('click',()=>closeCollab(true))
+ gridThreeCol?.addEventListener?.('change',()=>syncCollabChrome())
+ document.addEventListener('click',e=>{
+  const more=$('#mastMore')
+  if(more?.open&&(!more.contains(e.target)||e.target.closest('button[data-action]')))more.open=false
+  const pf=$('#personalFilter')
+  if(pf?.open&&(!pf.contains(e.target)||e.target.closest('button[data-action]')))pf.open=false
+ })
+ // Left-swipe on a rail task row opens quick triage menu on touch devices
+ {
+  let swipeRow=null,sx=0,sy=0
+  document.addEventListener('pointerdown',e=>{
+   const entry=e.target.closest?.('.rail-entry')
+   if(!entry||e.pointerType==='mouse')return
+   swipeRow=entry;sx=e.clientX;sy=e.clientY
+  },{passive:true})
+  document.addEventListener('pointerup',e=>{
+   if(!swipeRow)return
+   const dx=e.clientX-sx,dy=e.clientY-sy,target=swipeRow
+   swipeRow=null
+   if(dx<-54&&Math.abs(dy)<34){
+    const menuBtn=target.querySelector('.mark-kit [data-mark="menu"]')
+    if(menuBtn)menuBtn.click()
+   }
+  },{passive:true})
+ }
+ let mastScrollRaf=0
+ window.addEventListener('scroll',()=>{
+  if(mastScrollRaf)return
+  mastScrollRaf=requestAnimationFrame(()=>{mastScrollRaf=0;document.body.classList.toggle('scrolled',window.scrollY>12)})
+ },{passive:true})
+ popup.addEventListener('cancel',e=>{e.preventDefault();if(state.returnSettings)settingsBack();else dismiss()})
 popup.addEventListener('click',e=>{const r=popup.getBoundingClientRect();if(e.target===popup&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss()})
 function search(e){
  if(e.isComposing||composing)return
@@ -1098,7 +1418,7 @@ function search(e){
  if(e.target.id==='logSearch'){state.logs.q=e.target.value;state.logs.limit=30;refreshLog()}
 }
 document.addEventListener('compositionstart',()=>{composing=true})
-document.addEventListener('compositionend',e=>{composing=false;search(e)})
+document.addEventListener('compositionend',e=>{composing=false;search(e);resumeClock()})
 document.addEventListener('input',search)
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change',syncPreferences)
 document.addEventListener('toggle',e=>{
@@ -1194,8 +1514,9 @@ document.addEventListener('keydown',e=>{
   const k=e.key==='ArrowLeft'?0:1;e.preventDefault();$$('.ticket-actions button')[k]?.click()
  }
  if(e.key==='Escape'&&replayTimer)stopReplay()
+ if(e.key==='Escape'&&!popup.open&&state.collabOpen){e.preventDefault();closeCollab(true);return}
  if(e.target.id==='reel'&&e.key==='Enter'){e.preventDefault();showTicket($('#eventPeek')?.dataset.value);return}
- if(e.isComposing||composing||e.ctrlKey||e.metaKey||e.altKey||popup.open||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.target.closest('#slideCheck,.msg-stream,.composer,.policy-sheet,.quick-prompts'))return
+ if(e.isComposing||composing||e.ctrlKey||e.metaKey||e.altKey||popup.open||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)||e.target.closest('#cutSlide,.collab-grid button,#taskCollab,[data-glass-switch]'))return
  if(e.target.matches('.ribbon-pill')&&!e.shiftKey&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)&&!window.getSelection()?.toString()){
   const b=e.target
   const next=e.key==='Home'?b.parentElement.firstElementChild:e.key==='End'?b.parentElement.lastElementChild:
@@ -1223,6 +1544,7 @@ function syncNavigation(){
  if(!task())return
  const group=document.activeElement?.matches('.ribbon-pill,.task-card')
  if(state.modal==='drawer')dismiss(false)
+ if(state.collabOpen)syncCollabChrome()
  rail.innerHTML=wide?sidebar():''
  selection()
  if(wide)revealSelection()
@@ -1254,7 +1576,7 @@ function clockFlags(){
 function checkClock(){
  if(state.mode==='sample'||document.hidden||!state.data)return
  const flags=clockFlags()
- const held=popup.open||Triage.engaged()||Deck.busy()||composing||document.activeElement?.id==='taskSearch'||!!window.getSelection()?.toString()
+ const held=popup.open||Triage.engaged()||Deck.busy()||composing||document.activeElement?.id==='taskSearch'||readingSelection()
  if(held){
   clockDeferred=true
   if(flags!==prevFlags){state.staleNotice=!!(task()&&facts(task()).stale);syncLine()}
@@ -1271,7 +1593,10 @@ function checkClock(){
  if(!afterRead(anchor)&&top<0)window.scrollBy(0,body.getBoundingClientRect().top-top)
 }
 function resumeClock(){
- if(clockDeferred)queueMicrotask(()=>{if(clockDeferred)checkClock()})
+ if(state.pending||clockDeferred)queueMicrotask(()=>{
+  if(state.pending&&absorbPending())return
+  if(clockDeferred)checkClock()
+ })
 }
 popup.addEventListener('close',resumeClock)
 $('#markDialog')?.addEventListener('close',resumeClock)
@@ -1281,7 +1606,7 @@ document.addEventListener('visibilitychange',checkClock)
 setInterval(()=>{
  if(state.mode==='sample'||document.hidden||!state.data)return
  if(typeof Collab!=='undefined')Collab.pulseTime?.()
- $$('[data-age]').forEach(e=>{const t=age(e.dataset.age);if(e.textContent!==t)e.textContent=t})
+ $$('[data-age]').forEach(e=>{const t=e.closest?.('.task-card')?railDate(e.dataset.age):age(e.dataset.age);if(e.textContent!==t)e.textContent=t})
  checkClock()
 },10000)
 
@@ -1308,12 +1633,28 @@ const Triage=(()=>{
  const live=()=>state.mode==='live'&&state.data&&state.link==='ok'&&!state.pause&&!state.pending
  const choice=(op,content,label,attrs='')=>'<button type="button" class="mark-act" data-mark="'+op+'" aria-label="'+esc(label)+'" title="'+esc(label)+'" '+attrs+'>'+content+'</button>'
  function filter(compact=false){
-  return '<label class="personal-filter">'+(compact?'':icon('ListTodo',15))+'<select id="personalFilter" aria-label="按个人标记查看，不影响任务运行">'+
-   [['',compact?'我的':'我的标记'],['inbox','待处理'],['later',compact?'稍后':'稍后处理'],['handled','已处理']].map(([k,v])=>option(k,personalView()?state.filter:'',v)).join('')+'</select>'+icon('ChevronDown',13)+'</label>'
+  const opts=[['',compact?'我的':'我的标记'],['inbox','待处理'],['later',compact?'稍后':'稍后处理'],['handled','已处理']]
+  const cur=personalView()?state.filter:''
+  const curLabel=(opts.find(([k])=>k===cur)||opts[0])[1]
+  return '<details class="personal-filter" id="personalFilter" data-compact="'+(compact?'1':'0')+'"'+(cur?' data-active="1"':'')+'>'+
+   '<summary class="pf-trigger" aria-label="按个人标记查看，不影响任务运行">'+(compact?'':icon('ListTodo',15))+'<span class="pf-label">'+esc(curLabel)+'</span>'+icon('ChevronDown',13)+'</summary>'+
+   '<div class="pf-menu" role="menu">'+opts.map(([k,v])=>button('personalPick','<span>'+esc(v)+'</span>'+(cur===k?icon('Check',14):''),'','pf-item',k,'role="menuitemradio" aria-checked="'+(cur===k)+'"')).join('')+'</div></details>'
  }
  function syncFilter(){
   const el=$('#personalFilter')
-  if(el)el.value=personalView()?state.filter:''
+  if(!el)return
+  const cur=personalView()?state.filter:''
+  const compact=el.dataset.compact==='1'
+  const labels={'':compact?'我的':'我的标记',inbox:'待处理',later:compact?'稍后':'稍后处理',handled:'已处理'}
+  el.toggleAttribute('data-active',Boolean(cur))
+  const lbl=el.querySelector('.pf-label');if(lbl)lbl.textContent=labels[cur]||labels['']
+  el.querySelectorAll('.pf-item').forEach(b=>{
+   const on=b.dataset.value===cur
+   b.setAttribute('aria-checked',String(on))
+   const text=labels[b.dataset.value]||b.textContent.trim()
+   const html='<span>'+esc(text)+'</span>'+(on?icon('Check',14):'')
+   if(b.innerHTML!==html)b.innerHTML=html
+  })
  }
  function controls(t,entry=true){
   const action=(key,body,label,attrs='')=>choice(key,body,label,entry?attrs:'tabindex="-1" '+attrs)
@@ -1323,9 +1664,9 @@ const Triage=(()=>{
   return '<div class="mark-kit" data-task="'+esc(t.id)+'" data-attempt="'+t.attempt+'" data-version="'+m.revision+'" data-flag="'+m.state+'" role="group" aria-label="'+esc(t.title+' · 个人标记')+'">'+
    '<span class="mark-tag" title="'+esc(title)+'">'+(desc?icon(done?'Check':'Clock3',13)+esc(desc):'')+'</span>'+
    '<div class="mark-actions">'+
-   action('later',icon('Clock3',17),later?'修改稍后时间：'+title:'稍后处理','aria-haspopup="dialog"')+
-   action(done?'none':'done',icon(done?'RotateCcw':'Check',17)+(done?'撤销':'搞定'),done?'撤销已处理':'搞定，仅标记我已处理')+'</div>'+
-   action('menu',icon(done?'Check':later?'Clock3':'Ellipsis',19),'处理任务：'+t.title+(title?'，'+title:''),'aria-haspopup="dialog"')+'</div>'
+   action('later',icon('Clock3',16),later?'修改稍后时间：'+title:'稍后处理','aria-haspopup="dialog"')+
+   action(done?'none':'done',icon(done?'RotateCcw':'Check',16)+(done?'撤销':'我已处理'),done?'撤销已处理':'标记为我已处理（不影响任务运行）')+'</div>'+
+   action('menu',icon(done?'Check':later?'Clock3':'Ellipsis',18),'处理任务：'+t.title+(title?'，'+title:''),'aria-haspopup="dialog"')+'</div>'
  }
  function dismissNotice(){
   // Removing a focused Undo synchronously fires focusout. Retire ownership
@@ -1517,7 +1858,7 @@ const Triage=(()=>{
   const later=m.state==='snoozed',handled=m.state==='handled'
   const custom=beijing(later?Date.parse(m.until):tomorrow())
   const plate='data-lens="tile" data-glass-item'
-  const end=op==='menu'&&!handled?choice('done',icon('Check',18)+'<b>搞定</b><small>移至完成</small>','搞定','data-lens="tile-focus" data-glass-item'):''
+  const end=op==='menu'&&!handled?choice('done',icon('Check',18)+'<b>我已处理</b><small>移至已完成（仅个人归类）</small>','我已处理','data-lens="tile-focus" data-glass-item'):''
   const revert=m.state==='none'?'':choice('none',icon('RotateCcw',17)+'<b>'+(handled?'撤销已处理':'取消稍后')+'</b><small>'+(later?custom.slice(5).replace('-','/').replace('T',' '):'恢复待处理')+'</small>','恢复待处理',plate)
   const presets=choice('hour',icon('Clock3',17)+'<span>1 小时后</span>','1 小时后',plate)+
    choice('tomorrow',icon('CalendarClock',17)+'<span>明天 9:00</span>','明天上午 9 点',plate)

@@ -503,7 +503,7 @@ export async function reportMCP(req,env,transport,respond,err,ctx,wakeTransport)
  const inbox=live&&inboxOn(env)?inboxTools:[]
  const chat=live&&talkOn(env)?[
   tool('kedu_chat_pending','洛读取首页或特定任务的待答队列元数据，不读用户原文。',{},true),
-  tool('kedu_chat_take','洛领取私有消息。保留原文，任务标题、ID 与代次分开，不冒充执行者送达。',{id:{type:'string',pattern:'^chat-[0-9a-f-]{36}$'},lease:{type:'string',pattern:'^[0-9a-f-]{36}$'}}),
+  tool('kedu_chat_take','洛领取私有消息。若有图片，附在文字后的原生图片块中。保留原文，任务标题、ID 与代次分开，不冒充执行者送达。',{id:{type:'string',pattern:'^chat-[0-9a-f-]{36}$'},lease:{type:'string',pattern:'^[0-9a-f-]{36}$'}}),
   tool('kedu_chat_reply','写入洛本人答复，或洛通过原生协作实际收到的当前执行者原话。洛的回复和子代理原话分别写入。',{id:{type:'string'},lease:{type:'string'},role:{type:'string',enum:['luo','child']},body:{type:'string',maxLength:16000}})
  ]:[]
  const offered=[...offeredBase,...inbox,...chat]
@@ -555,6 +555,10 @@ export async function reportMCP(req,env,transport,respond,err,ctx,wakeTransport)
   }else result=await (fanout?multi.run:operate)(env,t.name,a,transport)
  }catch{
   return complete({content:[{type:'text',text:'不可用或未确认，请先核对本代只读回执。'}],isError:true})
+ }
+ if(t.name==='kedu_chat_take'&&result.image){
+  const {data,...details}=result.image
+  return complete({content:[{type:'text',text:JSON.stringify({...result,image:details})},{type:'image',mimeType:'image/jpeg',data}],isError:false})
  }
  return complete({content:[{type:'text',text:JSON.stringify(result)}],isError:false})
 }

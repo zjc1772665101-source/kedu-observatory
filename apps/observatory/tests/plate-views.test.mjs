@@ -44,7 +44,7 @@ test('plate: press and starry glass change optical shape; no RGB edge, halo, out
 test('plate: six themes pass startup and reset; darkness is consistent for the chart and chrome',()=>{
  const interaction=raw('interaction.js'),prefs=[],meta={},state={},root={dataset:{}}
  const ss=runInNewContext(slice(glass,'const isDarkPalette=', 'const Glass=')+slice(interaction,'const paletteTable=','function motion(')+';({isDarkPalette,theme})',{state,document:{documentElement:root},Motion:{stop(){}},Glass:{discardMaterials(){}},safePrefs:{set:(_,v)=>prefs.push(v)},$:()=>meta,task:()=>false,paintGlass:()=>{}})
- for(const [name,dark,color] of [['paper',false,'#f4efe6'],['cedar',false,'#e8eee8'],['night',true,'#121615'],['peach',false,'#fae8df'],['ember',true,'#1a1411'],['starry',true,'#030303']]){
+ for(const [name,dark,color] of [['paper',false,'#eae5dc'],['cedar',false,'#e1e8e4'],['mist',false,'#e5e9ef'],['peach',false,'#ede4e1'],['ivory',false,'#efeeec'],['starry',true,'#0a0a0b'],['night',true,'#0b0e0d'],['slate',true,'#0b0d10'],['plum',true,'#0e0c0e'],['ember',true,'#0e0d0c']]){
   ss.theme(name);assert.equal(prefs.at(-1),name);assert.equal(root.dataset.theme,name)
   assert.equal(ss.isDarkPalette(name),dark);assert.equal(meta.content,color)
  }

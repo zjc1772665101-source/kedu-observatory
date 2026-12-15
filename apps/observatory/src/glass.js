@@ -10,12 +10,14 @@
  * - Full GlassLens travelling clear refractive lens for segmented controls ([data-lens-track])
  * - Full GlassSwitch press-to-clear inflating lens toggle with bounce & drag/flick ([data-glass-switch])
  * - Full GlassRange velocity squash-and-stretch refractive thumb slider ([data-glass-range]) */
-const isDarkPalette=key=>key==='night'||key==='ember'||key==='starry'
+const isDarkPalette=key=>key==='night'||key==='ember'||key==='starry'||key==='slate'||key==='plum'
 const Glass=(()=>{
+ const satin={rim:0,fresnel:0,mirror:0,inner:0,caustic:0,reflection:0}
  const mq=matchMedia('(prefers-reduced-motion: reduce)')
  const DH=GL.DESIGN_HEIGHT||120
  const PULL_BASE={...GL.PULL}
  const COHESION_BASE={...GL.COHESION}
+ const splitDrop=state=>state==='rest'||state==='idle'
  const PRESS_SCALE=1.08,HOVER_SCALE=1.04,HOVER_GROW=.08,MAX_GROW_PX=6,DROPLET_GAP=.25
  const PULSE_TIME=.16,NOD_AT=.15,PULSE_KICK={x:24,y:20},PULSE_BEND={amount:.5,in:30,out:5,even:4,back:12}
  let physicsMode='authentic',muted=false,webgl=null,cancel=null,stop=null,webglReady=false,scrollLockUntil=0,wobbleMul=1.0
@@ -45,7 +47,10 @@ const Glass=(()=>{
  }
  const onscreen=new WeakMap()
  let tuning=null,glazeFrame=0,glazeTimer=0
- const canDraw=(view,sheet)=>!armed&&!deckHeld&&(wallOnly?paperViews.has(view):ownsLight(sheet)&&(tuning?view===tuning.view:!restoring||restoring.ready.has(view)))
+ // During a turn only the moving leaves and the live dock need new samples.
+ const travelling=new Set()
+ let leafPair=null
+ const canDraw=(view,sheet)=>(!armed&&!deckHeld||travelling.has(view))&&(wallOnly?paperViews.has(view):ownsLight(sheet)&&(tuning?view===tuning.view:!restoring||restoring.ready.has(view)))
  // A continuous edit changes one physical handle, not every glass pane.
  // The real scene and form values remain live. Park the other optical
  // layers until key-up / change / a quiet moment, then re-sample once.
@@ -111,8 +116,11 @@ const Glass=(()=>{
   // Hysteresis keeps a slowly moving pointer from flickering at the rim.
   if(lens)view.lens=refresh=>{
    const m=lens(refresh)
+   if(m?.cursorLight){view.cx=m.screenX;view.cy=m.screenY;view.rx=m.hx*(m.scale||1);view.ry=m.hy*(m.scale||1)}
    if(!m?.cursorLight||cursorX===undefined||view.held)return m
-   const s=m.scale>0?m.scale:1,reach=near?92:64
+   // Compact buttons share the light they actually touch via COHESION.
+   // Do not rotate an entire row's mirrors for a pointer over one key.
+   const s=m.scale>0?m.scale:1,reach=view.button?(near?24:12):(near?92:64)
    near=Math.abs(cursorX-m.screenX-m.bodyX*s)<=m.hx*s+reach&&Math.abs(cursorY-m.screenY)<=m.hy*s+reach
    m.cursorLight=near
    return m
@@ -133,6 +141,45 @@ const Glass=(()=>{
    webgl?.wake()
   }
  }
+ function followDeck(front,back){
+  if(!deckHeld||reduced()||document.hidden||!front)return
+  // The shadow neighbour is already measured for the page turn. Mount
+  // its actual lenses now; they move into the live document on promotion.
+  const face=front.firstElementChild?.firstElementChild
+  if(!leafPair||leafPair.face!==face||leafPair.other!==back){
+   for(const el of leafPair?.nodes||[])if(!el.isConnected)detach(el)
+   travelling.clear()
+   const nodes=new Set()
+   for(const page of [front,back])if(page){
+    const selected=page.querySelectorAll('[data-lens="card"],[data-lens="sheet"],[data-lens="pill"],[data-lens="action"],.quick-prompts [data-lens],.brief [data-lens="btn"]')
+    for(const el of selected){
+     const r=el.getBoundingClientRect()
+     if(r.bottom<=-12||r.top>innerHeight+12||r.width<2||r.height<2)continue
+     nodes.add(el)
+    }
+   }
+   const bar=document.querySelector('.page-control')
+   if(bar?.dataset.lens)nodes.add(bar)
+   for(const el of nodes){
+    if(!active.has(el))mount(el)
+    const q=active.get(el)
+    if(q){travelling.add(q.view);q.view.visible=true}
+   }
+   leafPair={face,other:back,nodes}
+  }
+  // No DOM resnapshot, theme switch or CSS surrogate while the glass moves.
+  for(const view of travelling){view.exposure=undefined;view.repaint=true}
+  webgl?.wake()
+ }
+ function endTravel(){
+  if(!leafPair)return
+  for(const el of leafPair.nodes){
+   if(!el.isConnected){detach(el);continue}
+   const q=active.get(el)
+   if(q){q.view.exposure=undefined;q.view.repaint=true}
+  }
+  travelling.clear();leafPair=null
+ }
  function holdDeck(next){
   if(deckHeld===next)return
   deckHeld=next
@@ -144,9 +191,11 @@ const Glass=(()=>{
   }
   if(typeof releaseHidden==='function')releaseHidden()
   if(mountQueue.length&&!mountRaf)mountRaf=requestAnimationFrame(flushMountQueue)
+  const continuous=!!leafPair&&!interrupted
+  endTravel()
   const changed=interrupted||[...active.keys()].some(el=>!el.isConnected)
   interrupted=false
-  if(!changed||!webgl||document.hidden||reduced()){webgl?.wake();return}
+  if(continuous||!changed||!webgl||document.hidden||reduced()){webgl?.wake();return}
   reassemble(false)
  }
  function retint(){
@@ -215,15 +264,15 @@ const Glass=(()=>{
  function applyPhysics(mode='authentic'){
   physicsMode=mode
   if(mode==='starry'){
-   Object.assign(GL.PULL,PULL_BASE,{stretch:.4,smallStretchMax:.16,stretchMax:.11,releaseBounce:.47,smallReach:3.2,reachMax:7})
+   Object.assign(GL.PULL,PULL_BASE,{smallUntil:168,stretch:.58,smallStretchMax:.23,stretchMax:.15,releaseBounce:.51,smallReach:5,reachMax:12})
    Object.assign(GL.COHESION,COHESION_BASE,{on:true,reach:.96,reachMin:2,reachMax:9,light:.16})
-   wobbleMul=.79
+   wobbleMul=1.07
   }else if(mode==='calm'){
    Object.assign(GL.PULL,PULL_BASE,{smallUntil:96,stretch:.30,smallStretchMax:.14,stretchMax:.09,releaseBounce:.26,smallReach:3.5,reachMax:8})
    Object.assign(GL.COHESION,COHESION_BASE,{on:true,reach:1.0,reachMin:2,reachMax:7,light:.10})
    wobbleMul=.60
   }else if(mode==='jelly'){
-   Object.assign(GL.PULL,PULL_BASE,{smallUntil:240,stretch:.96,smallStretchMax:.32,stretchMax:.22,releaseBounce:.64,smallReach:8,reach:6,reachMax:18,stretchPerSpeed:12e-5})
+   Object.assign(GL.PULL,PULL_BASE,{smallUntil:260,stretch:.98,smallStretchMax:.34,stretchMax:.22,releaseBounce:.64,smallReach:9,reach:6,reachMax:19,follow:.14,stretchPerSpeed:12e-5})
    Object.assign(GL.COHESION,COHESION_BASE,{on:true,reach:1.2,reachMin:6,reachMax:22,light:.32,lightFade:1.4})
    wobbleMul=1.45
   }else{
@@ -234,69 +283,95 @@ const Glass=(()=>{
   }
   if(webgl){for(const q of active.values()){q.view.dirty=true;q.view.repaint=true}webgl.wake()}
  }
+ // The preset is written to the root once, on a material change. Looking
+ // it up here must not copy the entire wallpaper configuration per lens.
  function clarityProfile(){
-  const mode=(typeof Ambient!=='undefined'?Ambient.getConfig().glassClarity:'balanced')||'balanced'
-  if(mode==='crystal')return {frostMul:.58,blurMul:.65,edgeClear:.28,satBoost:1.08,bendMul:1.18}
-  if(mode==='frosted')return {frostMul:1.28,blurMul:1.45,edgeClear:.14,satBoost:.96,bendMul:.85}
-  return {frostMul:.86,blurMul:.88,edgeClear:.24,satBoost:1.04,bendMul:1.05}
+  const mode=document.documentElement.dataset.glass||'balanced'
+  if(mode==='crystal')return {frostMul:.49,blurMul:.44,edgeClear:.28,satBoost:1.10,bendMul:1.19,light:1.12}
+  if(mode==='frosted')return {frostMul:1.28,blurMul:1.45,edgeClear:.14,satBoost:.96,bendMul:.85,light:.58}
+  return {frostMul:.83,blurMul:.81,edgeClear:.24,satBoost:1.04,bendMul:1.05,light:1}
  }
+ let palette,themeKey
  function themeTokens(){
   const th=document.documentElement.dataset.theme||'paper'
-  if(th==='starry'||th==='ember'){
-   const space=th==='starry'
+  if(!palette||themeKey!==th){palette=tokensFor(th);themeKey=th}
+  return palette
+ }
+ function tokensFor(th){
+  if(th==='starry'||th==='ember'||th==='slate'||th==='plum'){
+   const space=th==='starry',sl=th==='slate',pl=th==='plum'
    return {
-    dark:true,surface:space?[.012,.012,.012]:[.102,.078,.066],
-    tintCard:space?[.085,.085,.085]:[.186,.136,.100],tintSheet:space?[.07,.07,.07]:[.174,.128,.096],
-    tintTile:space?[.108,.108,.108]:[.203,.153,.117],tintFocus:space?[.238,.238,.234]:[.345,.221,.141],
-    tintStudio:space?[.066,.066,.066]:[.15,.109,.086],tintClear:space?[.036,.036,.036]:[.126,.085,.073],
-    accentHex:space?'#f3f1e9':'#ffcf97',trackHex:'rgba(244,241,229,.22)',
-    cardFrost:.71,sheetFrost:.69,tileFrost:.64,focusFrost:.77,studioFrost:.91,clearFrost:.46,floatingFrost:.54,pillFrost:.47
+    dark:true,
+    surface:space?[.032,.032,.036]:sl?[.034,.040,.048]:pl?[.044,.036,.044]:[.044,.040,.038],
+    tintCard:space?[.044,.044,.048]:sl?[.042,.048,.058]:pl?[.054,.046,.054]:[.052,.049,.046],
+    tintSheet:space?[.038,.038,.042]:sl?[.036,.042,.050]:pl?[.048,.040,.048]:[.046,.043,.040],
+    tintTile:space?[.035,.035,.038]:sl?[.034,.039,.046]:pl?[.044,.038,.044]:[.042,.040,.038],
+    tintFocus:space?[.066,.066,.070]:sl?[.060,.068,.078]:pl?[.072,.064,.072]:[.070,.066,.062],
+    tintStudio:space?[.032,.032,.036]:sl?[.034,.038,.046]:pl?[.042,.036,.042]:[.040,.038,.036],
+    tintClear:space?[.042,.042,.046]:sl?[.040,.046,.054]:pl?[.050,.044,.050]:[.048,.046,.044],
+    accentHex:space?'#c6c6c3':sl?'#9ba5b0':pl?'#a89ea7':'#aea79b',trackHex:'rgba(235,235,232,.16)',
+    cardFrost:.22,sheetFrost:.19,tileFrost:.15,focusFrost:.28,studioFrost:.56,clearFrost:.08,floatingFrost:.15,pillFrost:.16
    }
   }
   if(th==='peach')return {
-   dark:false,surface:[.98,.91,.875],tintCard:[1,.98,.954],tintSheet:[1,.972,.954],
-   tintTile:[1,.975,.952],tintFocus:[.938,.754,.693],tintStudio:[1,.969,.943],tintClear:[1,.946,.902],
-   accentHex:'#893346',trackHex:'rgba(101,52,40,.22)',
-   cardFrost:.42,sheetFrost:.38,tileFrost:.40,focusFrost:.69,studioFrost:.87,clearFrost:.24,floatingFrost:.34,pillFrost:.36
+   dark:false,surface:[.929,.894,.882],tintCard:[.98,.96,.954],tintSheet:[.972,.954,.950],
+   tintTile:[.975,.956,.952],tintFocus:[.936,.886,.876],tintStudio:[.968,.948,.944],tintClear:[.954,.928,.922],
+   accentHex:'#84525a',trackHex:'rgba(86,58,56,.18)',
+   cardFrost:.20,sheetFrost:.16,tileFrost:.14,focusFrost:.26,studioFrost:.72,clearFrost:.08,floatingFrost:.16,pillFrost:.13
+  }
+  if(th==='mist')return {
+   dark:false,surface:[.898,.914,.937],tintCard:[.968,.976,.988],tintSheet:[.960,.970,.984],
+   tintTile:[.964,.972,.984],tintFocus:[.892,.918,.948],tintStudio:[.956,.966,.980],tintClear:[.942,.954,.972],
+   accentHex:'#445c76',trackHex:'rgba(48,66,86,.18)',
+   cardFrost:.19,sheetFrost:.15,tileFrost:.13,focusFrost:.25,studioFrost:.72,clearFrost:.08,floatingFrost:.15,pillFrost:.12
+  }
+  if(th==='ivory')return {
+   dark:false,surface:[.937,.933,.925],tintCard:[.992,.992,.990],tintSheet:[.988,.988,.986],
+   tintTile:[.990,.990,.988],tintFocus:[.956,.956,.954],tintStudio:[.982,.982,.980],tintClear:[.972,.972,.970],
+   accentHex:'#363638',trackHex:'rgba(44,44,46,.16)',
+   cardFrost:.18,sheetFrost:.14,tileFrost:.12,focusFrost:.23,studioFrost:.70,clearFrost:.07,floatingFrost:.14,pillFrost:.11
   }
   if(th==='night')return {
    dark:true,
-   surface:[.0706,.0863,.0824],tintCard:[.134,.165,.154],
-   tintSheet:[.117,.143,.135],tintTile:[.126,.15,.141],
-   tintFocus:[.168,.22,.198],tintStudio:[.126,.15,.141],tintClear:[.068,.09,.081],
-   accentHex:'#94e2c6',trackHex:'rgba(218,236,228,0.24)',
-   cardFrost:.68,sheetFrost:.62,tileFrost:.53,focusFrost:.72,studioFrost:.89,clearFrost:.27,floatingFrost:.42,pillFrost:.23
+   surface:[.034,.044,.040],tintCard:[.044,.054,.050],
+   tintSheet:[.038,.046,.044],tintTile:[.036,.042,.040],
+   tintFocus:[.064,.076,.070],tintStudio:[.034,.042,.040],tintClear:[.042,.050,.048],
+   accentHex:'#92a39b',trackHex:'rgba(218,236,228,0.16)',
+   cardFrost:.22,sheetFrost:.19,tileFrost:.15,focusFrost:.28,studioFrost:.56,clearFrost:.08,floatingFrost:.15,pillFrost:.15
   }
   if(th==='cedar')return {
    dark:false,
-   surface:[.91,.93,.91],
-   tintCard:[1,1,1],
-   tintSheet:[1,1,1],
-   tintTile:[1,1,1],
-   tintFocus:[.895,.866,.799],
-   tintStudio:[.975,.99,.98],
-   tintClear:[1,1,1],
-   accentHex:'#296350',
-   trackHex:'rgba(26,52,42,0.22)',
-   cardFrost:.30,sheetFrost:.25,tileFrost:.20,focusFrost:.34,studioFrost:.86,clearFrost:.10,floatingFrost:.24,pillFrost:.14
+   surface:[.882,.910,.894],
+   tintCard:[.98,.992,.986],
+   tintSheet:[.974,.988,.982],
+   tintTile:[.978,.990,.984],
+   tintFocus:[.902,.936,.918],
+   tintStudio:[.968,.982,.974],
+   tintClear:[.956,.972,.964],
+   accentHex:'#3b6456',
+   trackHex:'rgba(34,58,48,0.18)',
+   cardFrost:.19,sheetFrost:.15,tileFrost:.13,focusFrost:.25,studioFrost:.72,clearFrost:.08,floatingFrost:.15,pillFrost:.11
   }
   return {
    dark:false,
-   surface:[.957,.937,.902],
+   surface:[.918,.898,.863],
    tintCard:[1,1,1],
    tintSheet:[1,1,1],
    tintTile:[1,1,1],
    tintFocus:[1,1,1],
    tintStudio:[.992,.984,.972],
    tintClear:[1,1,1],
-   accentHex:'#296653',
-   trackHex:'rgba(68,58,46,0.22)',
-   cardFrost:.30,sheetFrost:.25,tileFrost:.20,focusFrost:.34,studioFrost:.86,clearFrost:.10,floatingFrost:.24,pillFrost:.14
+   accentHex:'#446a5e',
+   trackHex:'rgba(68,58,46,0.20)',
+   cardFrost:.19,sheetFrost:.15,tileFrost:.13,focusFrost:.25,studioFrost:.72,clearFrost:.08,floatingFrost:.15,pillFrost:.11
   }
  }
  function tintedColor(base,tintKey,dark){
   if(!tintKey)return base
-  if(document.documentElement.dataset.theme==='starry')return [.126,.126,.124]
+  if(document.documentElement.dataset.theme==='starry'){
+   const starMap={active:[.162,.166,.164],accent:[.170,.170,.168],warn:[.194,.182,.158],danger:[.206,.148,.144]}
+   return starMap[tintKey]||[.126,.126,.128]
+  }
   const map=dark?{
    active:[.095,.184,.15],accent:[.126,.175,.162],warn:[.215,.169,.113],danger:[.239,.124,.110]
   }:{
@@ -349,15 +424,33 @@ const Glass=(()=>{
   const space=mode==='starry',clarityGain=space?1.17:1
   const lift=Math.min(1,Math.max(0,press+.32*hover))
   const bend=(tile?11:8)*(1+lift*.65)*clarity.bendMul*clarityGain
-  const focusFloor=focus?(dark?.83:.68):0
-  const minFrost=dialog?dark?.66:.56:dark?.50:.21
+  const focusFloor=focus?(dark?.42:.32):0
+  const minFrost=dialog?dark?.52:.46:dark?.14:.08
   return {
    bend,zoom:1+(tile?.020:.014)*(1+lift*1.7)*clarityGain,
    frostFloor:Math.max(focusFloor,minFrost),
    relax:Math.max(.78,1-lift*.15-(space?.06:0)),
-   reflection:(dark?.36:.44)+lift*.24,
-   hue:dark?1.015:1.055
+   reflection:dark?.10+lift*.12:.44+lift*.24,
+   hue:dark?.90:1.04
   }
+ }
+ // Same projected half-extents and contact bias as the shader. For
+ // expensive plates, animate the *actual* baked WebGL texture from its
+ // padded origin instead of blocking presentation on another full copy.
+ // Layout, pointer coordinates, outlines and the text layer never scale.
+ function projectOnContact(box,pressed,alive,warm,slow){
+  // A slow shader frame is evidence for the next contact. Changing
+  // projection halfway through this one would stretch an already bent
+  // texture a second time and could leave it enlarged after release.
+  return !!box&&pressed&&!alive&&warm&&slow&&box.w*box.h>=36000
+ }
+ function platePose(box,point,force){
+  if(Math.abs(force)<.001)return null
+  const {w,h,padX,padTop}=box
+  const sx=3.10*force/w,sy=2.60*force/h
+  const dx=Math.max(-.5,Math.min(.5,point.x/w-.5))*force*2.6-sx*(padX+w/2)
+  const dy=Math.max(-.5,Math.min(.5,point.y/h-.5))*force*2.6-sy*(padTop+h/2)
+  return {scale:(1+sx).toFixed(6)+' '+(1+sy).toFixed(6),translate:dx.toFixed(3)+'px '+dy.toFixed(3)+'px'}
  }
  // A fixed, sparse constellation is part of the optical texture, not a timer.
  // It brightens near the press and bends on release with the same spring.
@@ -432,11 +525,57 @@ const Glass=(()=>{
    plateIO.unobserve(el);seen.delete(el);observed.delete(el);deferredTiles.delete(el)
   }
  }
+ // A WebGL2-less browser still gets an actual changing silhouette, using
+ // the original droplet integrator. This is not a substitute for refraction.
+ const flatSprings=new WeakMap()
+ function contour(w,h,t){
+  const r=h/2,b=w-r,a=b-1.25*h*GL.clamp(t)
+  const start='M'+r+' 0 H'+a,cap=' A'+r+' '+r+' 0 0 1 ',end=' H'+r+cap+'0 '+r+cap+r+' 0Z'
+  if(t<=.001)return start+cap+w+' '+r+cap+b+' '+h+end
+  if(t>=.965)return start+cap+(a+r)+' '+r+cap+a+' '+h+end+' M'+b+' 0'+cap+w+' '+r+cap+b+' '+h+cap+(b-r)+' '+r+cap+b+' 0Z'
+  const m=(a+b)/2,x=Math.min(.91*r,(m-a)*.77),y=Math.sqrt(r*r-x*x)
+  const neck=r*(1-GL.smooth(.08,.965,t)),k=Math.min((m-a-x)*.7,6)
+  const l=a+x,u=b-x
+  return start+cap+l+' '+(r-y)+' Q'+(l+k)+' '+(r-neck)+' '+m+' '+(r-neck)+
+   ' Q'+(u-k)+' '+(r-neck)+' '+u+' '+(r-y)+' A'+r+' '+r+' 0 1 1 '+u+' '+(r+y)+
+   ' Q'+(u-k)+' '+(r+neck)+' '+m+' '+(r+neck)+' Q'+(l+k)+' '+(r+neck)+' '+l+' '+(r+y)+cap+a+' '+h+end
+ }
+ function flatDrop(el){
+  if(reduced()||document.hidden||!el.isConnected)return
+  let s=flatSprings.get(el)
+  if(!s){
+   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path')
+   svg.setAttribute('aria-hidden','true');svg.setAttribute('class','drop-shell')
+   svg.append(path);el.prepend(svg)
+   s={path,svg,x:splitDrop(el.dataset.state)?1:0,v:0,frame:0,down:false,at:0}
+   flatSprings.set(el,s)
+   el.addEventListener('pointerdown',e=>{
+    if(el.disabled||e.button!==0||el.dataset.optics!=='flat')return
+    s.down=true;flatDrop(el)
+   })
+   for(const event of ['pointerup','pointerleave','pointercancel'])el.addEventListener(event,()=>{if(s.down){s.down=false;flatDrop(el)}})
+  }
+  if(s.frame)return
+  s.at=performance.now()
+  const run=ts=>{
+   s.frame=0
+   if(reduced()||document.hidden||!el.isConnected||el.dataset.optics!=='flat')return
+   const dt=GL.clamp((ts-s.at)/1000,.004,.045);s.at=ts
+   const apart=!s.down&&splitDrop(el.dataset.state)
+   const alive=GL.stepSpring(s,apart?1:0,apart?GL.SPRINGS.dropletOut:GL.SPRINGS.dropletIn,dt)
+   const w=el.clientWidth,h=el.clientHeight
+   if(!w||!h)return
+   s.svg.setAttribute('viewBox','0 0 '+w+' '+h)
+   s.path.setAttribute('d',contour(w,h,s.x))
+   if(alive)s.frame=requestAnimationFrame(run)
+  }
+  s.frame=requestAnimationFrame(run)
+ }
  function mount(el){
   if(!el.isConnected||reduced()||active.has(el))return
   if(el.clientWidth<2||el.clientHeight<2||getComputedStyle(el).display==='none')return
   try{
-   webgl=GL.getGlassEngine();if(!webgl){el.dataset.optics='flat';webglReady=false;updateBadge();return}
+   webgl=GL.getGlassEngine();if(!webgl){el.dataset.optics='flat';webglReady=false;updateBadge();if(el.dataset.lens==='action')flatDrop(el);return}
    const canvas=document.createElement('canvas')
    canvas.setAttribute('aria-hidden','true');canvas.setAttribute('data-glass-skip','')
    canvas.style.width='0px';canvas.style.height='0px'
@@ -449,20 +588,24 @@ const Glass=(()=>{
    const isDock=kind==='dock',isMast=kind==='mast',isTrace=kind==='trace',isPill=kind==='pill',isBtn=kind==='btn',isAction=kind==='action',isSlide=kind==='slide',isOrb=kind==='orb'
    // Surfaces (card/sheet/studio) hold still & light up around pressed data-glass-item children.
    // Tiles & buttons swell with out-of-phase drop wobble, pull like gel & melt via COHESION!
-   const isPlate=isCard||isSheet||isTile||isFocusTile
+   // Tiles are a texture budget, not an interaction model. Small, tappable
+   // swatches participate in the same contact solver as any other button.
+   // A scrolling list or a full reading surface keeps its text stationary.
+   const gelTile=(isTile||isFocusTile)&&el.matches('button.st-chip,button.st-art,button.material,button.shelf-scope,[data-mark]')&&el.clientWidth<=240&&el.clientHeight<=142
+   const isPlate=isCard||isSheet||(isTile||isFocusTile)&&!gelTile
    const swell=!isBigSurface&&!isTrace&&!isSlide&&!isPlate
    const isDialog=!!el.closest('dialog')
    const point={x:el.clientWidth/2,y:el.clientHeight/2}
    let keyboard=false,alive=false,arrival,plateStart=0
-   const canPull=(isBtn||isAction||isOrb||isDock||isMast||isTile||isFocusTile)&&!el.hasAttribute('data-no-pull')
+   const canPull=(isBtn||isAction||isOrb||isDock||isTile||isFocusTile)&&!el.hasAttribute('data-no-pull')
    const inStudio=!!el.closest('#studioDrawer')
-   const inCard=!inStudio&&(isBtn||isAction)&&!!el.closest('#hero,.sheet')
+   const inCard=!inStudio&&(isBtn||isAction)&&!!el.closest('#hero,.sheet,.collab-panel')
    const needsDom=!inStudio&&(isSlide||isPill||isAction||(!coarsePtr.matches&&(isDock||isMast)))
    const needsStageDom=inStudio&&isOrb
    let hovered=false,pressed=false,settle=0,nod=0,nodDue=false,closing=0,bend=0,bendFrom=0,bent=''
    let lastActionState=el.dataset.state||'idle'
    const press={x:0,v:0},growX={x:0,v:0},growY={x:0,v:0},scale={x:1,v:0}
-   const drop={x:isAction&&lastActionState==='idle'?1:0,v:0}
+   const drop={x:isAction&&splitDrop(lastActionState)?1:0,v:0}
    const open={x:0,v:0}
    const domCache={canvas:(needsDom||needsStageDom)?document.createElement('canvas'):null,ctx:null,key:'',dirty:true,at:0,near:undefined}
    let unstretched='',unstretchedAt='',cachedCssR=-1,cachedCssRTheme='',backdropSig=''
@@ -471,6 +614,21 @@ const Glass=(()=>{
     nodDue=false
     if(hovered){growX.v+=PULSE_KICK.x*wobbleMul;growY.v+=PULSE_KICK.y*wobbleMul}
     else nod=PULSE_TIME
+   }
+   let projection=null,projecting=false,plateBox,slowCopies=0
+   function resetProjection(){
+    if(!projecting)return
+    project(0);pressed=alive=projecting=false
+    press.x=press.v=growX.x=growX.v=growY.x=growY.v=0
+    view.dormant=true
+   }
+   function project(force){
+    if(!force&&!projection)return
+    const p=force&&plateBox?platePose(plateBox,point,force):null
+    if(projection?.scale===p?.scale&&projection?.translate===p?.translate)return
+    canvas.style.translate=p?.translate||''
+    canvas.style.scale=p?.scale||''
+    projection=p
    }
    const view={
     canvas,ctx,dirty:true,visible:true,
@@ -481,8 +639,9 @@ const Glass=(()=>{
     grow:1,
     step:(dt,still)=>{
      if(still){
+      if(projecting){project(0);projecting=false}
       press.x=growX.x=growY.x=press.v=growX.v=growY.v=0
-      drop.x=isAction&&el.dataset.state==='idle'?1:0;drop.v=0
+      drop.x=isAction&&splitDrop(el.dataset.state)?1:0;drop.v=0
       closing=drop.x?0:1;bendFrom=hovered?1:0;settle=nod=bend=0;nodDue=false;setBend('')
       scale.x=1;view.grow=1;return false
      }
@@ -491,11 +650,11 @@ const Glass=(()=>{
       const curState=el.dataset.state||'idle'
       if(curState!==lastActionState){
        const prev=lastActionState;lastActionState=curState
-       if(curState==='success'){triggerPulse(.65)}
-       else if(curState!==prev){
-        if(curState!=='idle'&&drop.x>=NOD_AT)nodDue=true
-        else playNod()
-       }
+       // A receipt may arrive in the same frame as a local tap. Keep the
+       // merge visible even if pending was shorter than a single frame.
+       if(curState==='success'){triggerPulse(.20);if(drop.x>=NOD_AT)nodDue=true;else playNod()}
+       else if(!splitDrop(curState)){if(drop.x>=NOD_AT)nodDue=true;triggerPulse(.12)}
+       else if(!splitDrop(prev)||curState==='idle')playNod()
       }
      }
      // The stationary outer drawer has no physics of its own. Keep the
@@ -509,13 +668,20 @@ const Glass=(()=>{
       const a=GL.stepSpring(press,pressed?1:0,GL.SPRINGS.press,dt)
       const b=GL.stepSpring(growX,hovered||keyboard?1:0,GL.SPRINGS.hoverX,dt)
       const c=GL.stepSpring(growY,hovered||keyboard?1:0,GL.SPRINGS.hoverY,dt)
-      if(!a&&!b&&!c){alive=false;view.repaint=true}
+      if(projecting){
+       view.dormant=true
+       project(GL.clamp(press.x,-.48,1.25)*wobbleMul)
+       if(!a&&!b&&!c){
+        alive=false
+        if(!pressed){project(0);projecting=false}
+       }
+      }else if(!a&&!b&&!c){alive=false;view.repaint=true}
       return alive
      }
      if(swell){
       const greeting=settle>0;settle=Math.max(0,settle-dt)
       const nodding=nod>0;nod=Math.max(0,nod-dt)
-      const hov=hovered||greeting||nodding?1:0
+      const hov=hovered||pressed||view.held||greeting||nodding?1:0
       const down=pressed||view.held===true||greeting
       const wNow=down||hov||bend>0?Math.max(el.offsetWidth,1):1
       const tileLim=isTile||isFocusTile
@@ -540,7 +706,7 @@ const Glass=(()=>{
       if(a||b||c||d||greeting||nodding||nodDue||bend>0)moving=true
      }
      if(isAction){
-      const apart=(el.dataset.state||'idle')==='idle'&&view.visible&&!pressed
+      const apart=splitDrop(el.dataset.state||'idle')&&view.visible&&!pressed
       const e=GL.stepSpring(drop,apart?1:0,apart?GL.SPRINGS.dropletOut:GL.SPRINGS.dropletIn,dt)
       closing=GL.clamp(closing+(apart?-1:1)*dt*12)
       if(nodDue&&(apart||drop.x<NOD_AT))playNod()
@@ -554,7 +720,11 @@ const Glass=(()=>{
     },
     drawn:()=>{
      if(!el.isConnected||canvas.parentNode!==el)return
-     if(plateStart&&!document.hidden)recordPlate(canvas.width*canvas.height,performance.now()-plateStart)
+     if(plateStart&&!document.hidden){
+      const ms=performance.now()-plateStart
+      if(plateBox&&plateBox.w*plateBox.h>=36000&&ms>0&&ms<1000)slowCopies=ms>22?Math.min(2,slowCopies+1):0
+      recordPlate(canvas.width*canvas.height,ms)
+     }
      plateStart=0
      if(el.dataset.optics!=='webgl2'){
       el.dataset.optics='webgl2'
@@ -565,13 +735,14 @@ const Glass=(()=>{
      }
      if(!webglReady){webglReady=true;updateBadge()}
     },
-    lost:()=>{el.dataset.optics='flat';canvas.hidden=true;view.grow=1;backdropSig='';webglReady=false;updateBadge()},
-    lens:()=>{
+    lost:()=>{resetProjection();el.dataset.optics='flat';canvas.hidden=true;view.grow=1;backdropSig='';webglReady=false;updateBadge();if(isAction)flatDrop(el)},
+    lens:refresh=>{
+     if(refresh)view.exposure=undefined
      const r=el.getBoundingClientRect(),w=el.offsetWidth,h=el.offsetHeight
      if(!(r.width>1&&r.height>1&&w>1&&h>1))return null
      const liveKind=el.dataset.lens||kind
      const plateCard=liveKind==='card',plateSheet=liveKind==='sheet',plateTile=liveKind==='tile',plateFocus=liveKind==='tile-focus'||isTile&&(el.getAttribute('aria-current')==='true'||el.getAttribute('aria-pressed')==='true'),plateStudio=liveKind==='studio'
-     const asPlate=plateCard||plateSheet||plateTile||plateFocus||plateStudio
+     const asPlate=plateCard||plateSheet||(plateTile||plateFocus)&&!gelTile||plateStudio
      const tk=themeTokens(),cl=clarityProfile()
      const thKey=document.documentElement.dataset.theme||'paper'
      if(cachedCssR<0||cachedCssRTheme!==thKey){
@@ -581,7 +752,7 @@ const Glass=(()=>{
      const cssR=cachedCssR
      const isPillShape=cssR>=Math.min(w,h)/2-1
      const s=Math.max(.5,scale.x)
-     const p=GL.clamp(press.x,-.12,1.15),pc=GL.clamp(press.x)
+     const p=GL.clamp(press.x,-.12,1.15),pc=projecting?0:GL.clamp(press.x)
      const tileLim=plateTile||plateFocus
      const maxG=tileLim?3.2:MAX_GROW_PX
      const maxS=1+(2*maxG)/Math.max(w,1)
@@ -610,7 +781,7 @@ const Glass=(()=>{
 
      const origin=`${padX+w/2}px ${padTop+h/2}px`
      const undo=px===1&&py===1?'':`${(1/px).toFixed(6)} ${(1/py).toFixed(6)}`
-     if(undo!==unstretched||(undo&&origin!==unstretchedAt)){
+     if(!projecting&&(undo!==unstretched||(undo&&origin!==unstretchedAt))){
       canvas.style.transformOrigin=unstretchedAt=origin
       canvas.style.scale=unstretched=undo
      }
@@ -620,10 +791,15 @@ const Glass=(()=>{
      const skipFn=shouldSkip(el,liveKind,view)
 
      const paintBackdrop=(b)=>{
-      const ambVer=!inStudio&&typeof Ambient!=='undefined'&&Ambient.version?Ambient.version():0
+      // The optical spring and the artwork have different clocks. A
+      // distant cursored view is often asked for its lens, but may reuse
+      // its sealed picture. Direct contact always sees the current field.
+      if(view.exposure===undefined||pressed||hovered||view.held||isSlide||isTrace||isPlate)
+       view.exposure=!inStudio&&typeof Ambient!=='undefined'&&Ambient.version?Ambient.version():0
+      const ambVer=view.exposure
       const target=b.canvas
       const nowMs=performance.now()
-      const scrolling=nowMs<scrollLockUntil
+      const scrolling=deckHeld||nowMs<scrollLockUntil
       let needDomDraw=false,domKey=''
       if((needsDom||needsStageDom)&&domCache.canvas){
        if(domCache.near!==view.near){domCache.near=view.near;domCache.dirty=true}
@@ -632,7 +808,7 @@ const Glass=(()=>{
        needDomDraw=scrolling?(!domCache.key||isSlide||needsStageDom):(domCache.dirty||(moved&&(isSlide||needsStageDom||nowMs-domCache.at>450)))
       }
       const wallpaper=document.documentElement.dataset.wallpaper||''
-      const starSig=isPlate&&physicsMode==='starry'?`${pc.toFixed(3)}:${Math.round(point.x+growX.x*5)},${Math.round(point.y+growY.x*4)}`:''
+      const starSig=isPlate&&physicsMode==='starry'&&thKey!=='starry'?`${pc.toFixed(3)}:${Math.round(point.x+growX.x*5)},${Math.round(point.y+growY.x*4)}`:isAction?(el.dataset.state||'idle'):''
       const sig=`${refreshGen}:${target.width}x${target.height}:${thKey}:${ambVer}:${wallpaper}:${inStudio&&!isOrb?'S':needsStageDom?'G':inCard?'C':'N'}:${Math.round(region.left)},${Math.round(region.top)},${Math.round(cw)},${Math.round(ch)}:${starSig}:${domCache.at}:${domCache.key}`
       if(!needDomDraw&&backdropSig===sig)return false
       b.translate(padX,padTop)
@@ -665,13 +841,18 @@ const Glass=(()=>{
         b.fillRect(-padX,-padTop,cw,ch)
         b.restore()
        }
-       if(isPlate&&physicsMode==='starry'){
+       if(isPlate&&physicsMode==='starry'&&thKey!=='starry'){
         const at={x:point.x+growX.x*5,y:point.y+growY.x*4}
         paintsStars(b,w,h,pc,at,tk.dark)
        }
        if(inCard){
-        // Buttons nested inside a luminous glass card inherit the card's soft light veil so they stay airy, never darker than their host card!
-        b.fillStyle=tk.dark?'rgba(30,37,34,0.48)':'rgba(255,253,249,0.46)'
+        // Keep nested buttons luminous without washing dark action droplets into flat grey.
+        if(isAction&&tk.dark){
+         const st=el.dataset.state||'idle'
+         b.fillStyle=st==='rest'?'rgba(34,37,36,0.28)':st==='success'?'rgba(42,68,60,0.44)':'rgba(46,56,52,0.38)'
+        }else{
+         b.fillStyle=tk.dark?'rgba(52,55,53,0.42)':'rgba(255,253,249,0.34)'
+        }
         b.fillRect(-padX,-padTop,cw,ch)
        }
       }
@@ -688,7 +869,7 @@ const Glass=(()=>{
          dc.clearRect(0,0,domCache.canvas.width,domCache.canvas.height)
          dc.setTransform(m.a,m.b,m.c,m.d,m.e,m.f)
          try{
-          const domRoot=needsStageDom?(el.closest('.cohesion-stage')||el.parentElement):isSlide?(el.closest('.slide-track')||document.body):isAction?(el.closest('.composer-foot,.sheet')||el.parentElement):isPill?(el.closest('.views,.tabs,.scope-tabs,.seg-mini,.studio-seg')||document.body):document.body
+          const domRoot=needsStageDom?(el.closest('.cohesion-stage')||el.parentElement):isSlide?(el.closest('.slide-track')||document.body):isAction?(el.closest('.composer-bar,.composer,.reply-dock,.composer-foot,.sheet,.collab-panel')||el.parentElement):isPill?(el.closest('.views,.tabs,.scope-tabs,.seg-mini,.studio-seg')||document.body):document.body
           DOMPaint.drawDom(dc,domRoot,{origin:{left:lx,top:ly},region,pinnedIn:region,skip:skipFn,onStale,cacheKey:thKey})
          }catch{}
          domCache.key=domKey;domCache.dirty=false;domCache.at=nowMs
@@ -713,23 +894,37 @@ const Glass=(()=>{
       if(typeof Ambient!=='undefined'){
        Ambient.sampleRect(around,box.left-reachPx,box.top-reachPx,box.width+reachPx*2,box.height+reachPx*2,-reachPx,-reachPx,box.width+reachPx*2,box.height+reachPx*2)
       }
-      if((isDock||isMast)&&!asPlate&&!coarsePtr.matches&&performance.now()>=scrollLockUntil){
+      // A soft window just above the surface. It lives only in the
+      // reflected environment, not in the backdrop or the DOM. The native
+      // curved mirror gathers it into a moving crescent at glancing angles.
+      if(!tk.dark&&!asPlate&&!inStudio&&!isSlide&&!isTrace){
+       const angle=GL.clamp((box.left+cw/2)/Math.max(innerWidth,1))
+       const x=cw*(.34-.22*angle),y=-reachPx*.52
+       const key=around.createRadialGradient(x,y,0,x,y,reachPx*2.12)
+       const beam=GL.lerp(.54,.66,pc)*cl.light
+       key.addColorStop(0,'rgba(255,252,246,'+beam+')')
+       key.addColorStop(.45,'rgba(255,252,246,'+beam*.66+')')
+       key.addColorStop(1,'rgba(255,252,246,0)')
+       around.fillStyle=key
+       around.fillRect(-reachPx,-reachPx,box.width+reachPx*2,box.height+reachPx*2)
+      }
+      if((isDock||isMast)&&!asPlate&&!coarsePtr.matches&&!deckHeld&&performance.now()>=scrollLockUntil){
        // dom-snapshot keeps a single SVG entry per node. Use the same theme
        // key for refraction and reflection; otherwise each invalidates the other.
        try{DOMPaint.drawAround(around,document.body,box,reachPx,{skip:skipFn,onStale,cacheKey:thKey})}catch{}
       }
      }
-     const mirrorRef={paint:paintAround,height:Math.min(sh,asPlate?56:sh),live:isSlide||isTrace}
+     const mirrorRef={paint:paintAround,height:Math.min(sh,asPlate?56:sh),live:isSlide||isTrace||!tk.dark&&deckHeld&&!isDock&&!isMast}
 
      if(asPlate){
       // The studio has its own bezel. Reading plates use BAND refraction:
       // original inward normal, a deeper rounded field and no RGB separation.
       const tkTile=plateTile||plateFocus
       const profile=plateProfile({tile:tkTile,focus:plateFocus,dialog:isDialog,press:pc,hover:GL.clamp((growX.x+growY.x)/2),dark:tk.dark,clarity:cl,mode:physicsMode})
-      if(isBigSurface&&longPlates<2)plateStart=performance.now()
+      if(isBigSurface){plateBox={w,h,padX,padTop};plateStart=performance.now()}
       const quality=textureScale(cw,ch,window.devicePixelRatio,plateBudget())
       const scaleBack=quality===1?'':'scale('+(1/quality).toFixed(7)+')'
-      if(canvas.style.transform!==scaleBack){
+      if(canvas.style.transform!==scaleBack||canvas.style.transformOrigin!=='0px 0px'){
        canvas.style.transformOrigin='0 0'
        canvas.style.transform=scaleBack
       }
@@ -743,25 +938,32 @@ const Glass=(()=>{
       const bezDepth=plateStudio?Math.min(24,shortSide*.34)*quality:0
       const baseTint=plateStudio?tk.tintStudio:plateCard?tk.tintCard:plateFocus?tk.tintFocus:plateSheet?tk.tintSheet:tk.tintTile
       const color=tintedColor(baseTint,el.dataset.tint,tk.dark)
+      // Let the actual refractive edge yield towards the contact. The body
+      // stays a stable scroll/selection target; its text is never scaled.
+      const flex=plateStudio||projecting?0:GL.clamp(press.x,-.48,1.25)*wobbleMul
+      const dx=GL.clamp(point.x/w-.5,-.5,.5)*flex*2.6
+      const dy=GL.clamp(point.y/h-.5,-.5,.5)*flex*2.6
       return {
        left:-padX-el.clientLeft,top:-padTop-el.clientTop,width:cw*quality,height:ch*quality,
-       unit,cx:(padX+w/2)*quality,cy:(padTop+h/2)*quality,
-       hx:w/2*quality,hy:h/2*quality,radius:radius*quality,bodyX:0,
+       unit,cx:(padX+w/2+dx)*quality,cy:(padTop+h/2+dy)*quality,
+       hx:(w/2+flex*1.55)*quality,hy:(h/2+flex*1.3)*quality,radius:radius*quality,bodyX:0,
        bevel,band:plateStudio?rawBevel*.35*.75:Math.min(32,Math.max(8,20*quality/unit)),
        shadow:0,shadowSoftness:0,shadowOffset:0,
-       strength:plateStudio?.28:tk.dark?.50:.56,
+       strength:plateStudio?.28:tkTile?.52:tk.dark?.81:.74,
        color,surface:tk.surface,edgeClear:plateStudio?cl.edgeClear:0,
        border:undefined,borderAlpha:0,outline:undefined,
        refraction:{
         paint:b=>{b.save();b.scale(quality,quality);const ok=paintBackdrop(b);b.restore();return ok},
         refract:plateStudio?46:Math.min(32,profile.bend*quality/unit),magnify:plateStudio?0:profile.zoom-1,dispersion:plateStudio?.18:0,
-        blurCenter:.18,blurEdge:plateStudio?1.6:.68,frost,blur,blurMix:.84,
+        blurCenter:.18,blurEdge:plateStudio?1.6:.58,frost,blur,blurMix:plateStudio?.84:cl.light<1?.92:cl.light>1?.37:.57,
         bezel:plateStudio?{depth:bezDepth,bend:bezDepth*1.15*cl.bendMul,zoom:1,split:.20,shine:0}:undefined
        },
        reflection:plateStudio?mirrorRef:undefined,
-       tune:plateStudio?{saturation:1.60*cl.satBoost,frostEdge:.50,mirror:1.12,rim:0,fresnel:tk.dark?.44:.48,inner:.04,reflection:tk.dark?.46:.68,caustic:tk.dark?.44:.58}
-        :{saturation:profile.hue,frostEdge:.73,mirror:0,rim:0,fresnel:0,inner:0,reflection:profile.reflection,caustic:0},
-       cursorLight:false,pointerLight:true,screenX:r.left+r.width/2,screenY:r.top+r.height/2,
+       tune:tk.dark?{...satin,saturation:profile.hue*cl.satBoost,frostEdge:1,reflection:profile.reflection}
+        :plateStudio?{saturation:1.60*cl.satBoost,frostEdge:.50,mirror:1.12,rim:0,fresnel:.48,inner:.04,reflection:.68,caustic:.58}
+        :tkTile?{saturation:profile.hue,frostEdge:.73,mirror:0,rim:0,fresnel:0,inner:0,reflection:profile.reflection,caustic:0}
+        :{saturation:profile.hue*cl.satBoost,frostEdge:.42,mirror:0,rim:GL.lerp(.48,.58,pc)*cl.light,rimWidth:.75,fresnel:GL.lerp(.85,.98,pc),inner:.10,reflection:profile.reflection,caustic:.35*cl.light},
+       cursorLight:false,pointerLight:!tk.dark&&!projecting,screenX:r.left+r.width/2,screenY:r.top+r.height/2,
        scale:r.width/Math.max(w*quality,1e-3)
       }
      }
@@ -775,7 +977,7 @@ const Glass=(()=>{
        left:-padX-el.clientLeft,top:-padTop-el.clientTop,width:cw,height:ch,
        unit,cx:padX+w/2,cy:padTop+h/2,hx,hy:(h/2)*(1+GL.clamp(open.x)*.16),radius:999,bodyX:0,
        bevel,shadow:0,shadowSoftness:34*GL.lerp(.6,1,GL.clamp(open.x)),shadowOffset:22*GL.lerp(.5,1,GL.clamp(open.x)),
-       strength:1,color:tk.tintClear,surface:tk.surface,edgeClear:0,
+       strength:1,color:tk.tintClear,surface:tk.surface,edgeClear:tk.dark?0:cl.edgeClear,
        border:undefined,borderAlpha:0,outline:undefined,
        refraction:{paint:(b)=>{
         b.translate(padX,padTop)
@@ -807,7 +1009,7 @@ const Glass=(()=>{
        unit,cx:padX+w/2,cy:padTop+h/2,hx:(w/2)*sx,hy:(h/2)*sy,radius:999,bodyX:0,
        bevel:GL.lerp(DH*.42,62,livePc),
        shadow:0,shadowSoftness:34*GL.lerp(.6,1,livePc),shadowOffset:22*GL.lerp(.5,1,livePc),
-       strength:1,color:doneTint?tintedColor(tk.tintClear,'active',tk.dark):tk.tintClear,surface:tk.surface,edgeClear:0,
+       strength:1,color:doneTint?tintedColor(tk.tintClear,'active',tk.dark):tk.tintClear,surface:tk.surface,edgeClear:tk.dark?0:cl.edgeClear,
        border:undefined,borderAlpha:0,outline:undefined,
        refraction:{paint:paintBackdrop,refract:GL.lerp(36,44,livePc),magnify:.16,dispersion:.12,blurCenter:.35,blurEdge:2.2,frost:frostSlide},
        reflection:mirrorRef,
@@ -823,24 +1025,33 @@ const Glass=(()=>{
       const bridge=h*.34*py*GL.smooth(0,.15,tDrop)*(1-GL.smooth(.8,1,tDrop))
       const dip=Math.hypot(hy,(pullDrop*k*px)/2)-hy
       const droplet=tDrop>.001?{x:dropX*px,r:hy,k:GL.lerp(bridge,Math.min(bridge,4*dip),closing)}:undefined
+      const curState=el.dataset.state||'idle'
+      const isRest=curState==='rest',merge=1-GL.clamp(tDrop),energy=Math.max(pc,merge*.65)
+      const actionColor=isRest?tk.tintClear:tintedColor(tk.tintClear,curState==='success'?'active':curState==='pending'?'active':'active',tk.dark)
+      const actionFrost=isRest?Math.max(.14,(tk.clearFrost+.08)*cl.frostMul):Math.max(.06,(tk.dark?tk.clearFrost*.72:tk.clearFrost)*cl.frostMul)
       return {
        left:-padX-el.clientLeft,top:-padTop-el.clientTop,width:cw,height:ch,room:pullRoom,
        unit,cx:padX+w/2,cy:padTop+h/2,
        hx:((w/2-pullDrop/2)*k+growAmt*growX.x)*px,hy,radius:999,bodyX:(-pullDrop/2)*k*px,droplet,
-       bevel:GL.lerp(DH*.42,62,pc),
+       bevel:GL.lerp(DH*.42,62,Math.max(pc,merge*.35)),
        shadow:0,shadowSoftness:34*GL.lerp(.6,1,pc),shadowOffset:20*GL.lerp(.5,1,pc),
-       strength:1,color:tk.tintClear,surface:tk.surface,edgeClear:cl.edgeClear,
+       strength:isRest?.78:1,color:actionColor,surface:tk.surface,edgeClear:tk.dark?(isRest?.04:.12):cl.edgeClear,
        border:undefined,borderAlpha:0,outline:undefined,
-       refraction:{paint:paintBackdrop,refract:GL.lerp(48,40,pc),magnify:.07,dispersion:.15,blurCenter:.28*cl.blurMul,blurEdge:2.0,frost:Math.max(.06,tk.clearFrost*cl.frostMul)},
+       refraction:{paint:paintBackdrop,refract:GL.lerp(48,40,pc),magnify:isRest?.05:.085,dispersion:isRest?.08:.16,blurCenter:(isRest?.42:.24)*cl.blurMul,blurEdge:1.95,frost:actionFrost},
        reflection:mirrorRef,
-       tune:{rim:.44,fresnel:.86,inner:.16,reflection:tk.dark?.65:.94,caustic:.90,mirror:1.15,saturation:1.45*cl.satBoost,frostEdge:.22},
-       cursorLight:true,pointerLight:true,screenX:r.left+r.width/2,screenY:r.top+r.height/2,
+       tune:tk.dark?(isRest
+         ?{rim:.14*cl.light,rimWidth:.66,fresnel:.26,inner:.04,reflection:.12,caustic:.10,mirror:.36,saturation:1.12*cl.satBoost,frostEdge:.64}
+         :{rim:GL.lerp(.26,.44,energy)*cl.light,rimWidth:.74,fresnel:GL.lerp(.46,.70,energy),inner:.09,reflection:GL.lerp(.28,.48,energy),caustic:GL.lerp(.24,.46,energy),mirror:.72,saturation:1.24*cl.satBoost,frostEdge:.32})
+        :(isRest
+         ?{rim:.42*cl.light,rimWidth:.76,fresnel:.66,inner:.11,reflection:.52,caustic:.48,mirror:.74,saturation:1.18*cl.satBoost,frostEdge:.44}
+         :{rim:GL.lerp(.69,.86,pc)*cl.light,rimWidth:.87,fresnel:GL.lerp(.99,1.18,pc),inner:.19,reflection:.94,caustic:.96,mirror:1.15,saturation:1.45*cl.satBoost,frostEdge:.22}),
+       cursorLight:!tk.dark||!isRest,pointerLight:!tk.dark||!isRest||pc>.04,screenX:r.left+r.width/2,screenY:r.top+r.height/2,
        scale:r.width/Math.max(w*px,1e-3)
       }
      }
 
-     // Crystal-clear Liquid Glass for buttons, pills, masthead islands, mobile dock & cohesion orbs:
-     // Low inner darkness (zero grey-mud halo!) + luminous cursor-leaning optics + full drop wobble & cohesion!
+     // Navigation and send keep the original lens and spring. At rest
+     // separation comes from tone, not a permanent metallic rim.
      const unit=sh/DH
      const rawBevel=GL.lerp(DH*.42,62,pc)
      const bevel=isPillShape?rawBevel:Math.min(rawBevel,(radius/Math.max(unit,1e-3))*1.2)
@@ -857,20 +1068,21 @@ const Glass=(()=>{
       shadowSoftness:34*GL.lerp(.6,1,pc),
       shadowOffset:20*GL.lerp(.5,1,pc),
       strength:1,
-      color,surface:tk.surface,edgeClear:isPill?0:cl.edgeClear,
+      color,surface:tk.surface,edgeClear:tk.dark||isPill?0:cl.edgeClear,
       border:undefined,borderAlpha:0,outline:undefined,
       refraction:{
        paint:paintBackdrop,
        refract:GL.lerp(48,40,pc),
-       magnify:isPill?.12:isOrb?.15:isFloating?.08:.08,
-       dispersion:.13*pc,
+       magnify:isPill?.12:isOrb?.15:isFloating?.08:.09,
+       dispersion:.08+.05*pc,
        blurCenter:(isFloating?1.05:isPill?.48:isOrb?.15:.22)*cl.blurMul,
-       blurEdge:2.0,
+       blurEdge:1.64,
        frost:Math.max(.05,Math.min(.46,baseF*cl.frostMul))
       },
       reflection:mirrorRef,
-      tune:{rim:.13+.17*pc,fresnel:.72,inner:.035,reflection:tk.dark?.40:.72,caustic:.42,mirror:.74,saturation:(tk.dark?1.12:1.23)*cl.satBoost,frostEdge:.42},
-      cursorLight:true,pointerLight:true,screenX:r.left+r.width/2,screenY:r.top+r.height/2,
+      tune:tk.dark?{...satin,saturation:1.1*cl.satBoost,frostEdge:1,reflection:(isFloating||isPill)?pc*.045:0}
+        :{rim:(isFloating?.86:isPill?.61:.82)*cl.light*GL.lerp(.82,1,pc)+.18*pc,rimWidth:.83,fresnel:GL.lerp(.96,1.16,pc),inner:.085,reflection:.72,caustic:.86,mirror:1.06,saturation:1.32*cl.satBoost,frostEdge:.42},
+      cursorLight:!tk.dark,pointerLight:!tk.dark||(isFloating||isPill)&&pc>.04,screenX:r.left+r.width/2,screenY:r.top+r.height/2,
       scale:r.width/Math.max(w*px,1e-3)
      }
     }
@@ -878,20 +1090,26 @@ const Glass=(()=>{
    const isDisabled=()=>el.matches(':disabled,[aria-disabled="true"]')
    const mark=(invalidateDom=true)=>{if(invalidateDom)domCache.dirty=true;view.dirty=true;if(!document.hidden)webgl?.wake()}
    const triggerPulse=(hold=PULSE_TIME)=>{
-    if(!swell||isDisabled()||reduced())return
+    if(!swell||isDisabled()&&!(isAction&&el.dataset.state==='success')||reduced())return
     if(hovered){growX.v+=PULSE_KICK.x*wobbleMul;growY.v+=PULSE_KICK.y*wobbleMul}
     settle=Math.max(settle,hold)
     webgl?.light(view)
     mark(false)
    }
    const activate=()=>{
-    if(isPlate){alive=true;view.dormant=false}
+    if(isPlate){
+     const projectNow=projecting||projectOnContact(plateBox,pressed,alive,el.dataset.optics==='webgl2',longPlates>=2||slowCopies>=2)
+     alive=true
+     if(projectNow){projecting=true;view.dormant=true;webgl?.wake();return}
+     view.dormant=false
+    }
     mark(false)
    }
-   const onEnter=e=>{if(isBigSurface||e.pointerType!=='mouse'||isDisabled())return;hovered=true;activate()}
+   const onEnter=e=>{if(isBigSurface||e.pointerType!=='mouse'||isDisabled())return;if(isMast&&(e.target.closest?.('.mast-more,.mast-more-menu,[role="menu"]')||el.querySelector('#mastMore[open]')))return;hovered=true;activate()}
    const onLeave=()=>{if(!hovered&&!pressed)return;pressed=false;hovered=false;activate()}
    const onDown=e=>{
     if(isDisabled()||e.button!==0)return
+    if(isMast&&(e.target.closest?.('.mast-more,.mast-more-menu,[role="menu"]')||el.querySelector('#mastMore[open]')))return
     if(isPlate){
      if(e.target.closest('[data-lens]')!==el)return
      const box=el.getBoundingClientRect()
@@ -899,8 +1117,16 @@ const Glass=(()=>{
     }
     pressed=true;activate()
    }
-   const onUp=()=>{
+   const onUp=e=>{
     if(!pressed)return
+    if(e.type==='pointerup'&&!deckHeld){
+     // Touch has no hover phase. Inject a finite, anisotropic release into
+     // the real spring rather than relying on a synthetic hover animation.
+     if(swell){
+      growX.v+=14*wobbleMul;growY.v+=9*wobbleMul
+      scale.v+=.95*wobbleMul
+     }else if(isPlate)press.v+=9
+    }
     if(isPlate&&physicsMode==='starry'){
      // Kick the refractive shoulder on release, biased to the pressed side.
      growX.v+=(point.x/Math.max(1,el.clientWidth)-.5)*7
@@ -919,9 +1145,10 @@ const Glass=(()=>{
     el.addEventListener('pointerdown',onDown)
     el.addEventListener('pointerup',onUp)
     el.addEventListener('pointercancel',onUp)
+    el.addEventListener('lostpointercapture',onUp)
    }
    const cleanup=()=>{
-    arrival?.cancel()
+    resetProjection();arrival?.cancel()
     if(isPlate){el.removeEventListener('focus',onFocus);el.removeEventListener('blur',onBlur)}
     if(swell||isPlate){
      el.removeEventListener('pointerenter',onEnter)
@@ -929,12 +1156,13 @@ const Glass=(()=>{
      el.removeEventListener('pointerdown',onDown)
      el.removeEventListener('pointerup',onUp)
      el.removeEventListener('pointercancel',onUp)
+     el.removeEventListener('lostpointercapture',onUp)
     }
    }
    const resize=new ResizeObserver(()=>{cachedCssR=-1;mark(true)});resize.observe(el)
    const io=!observed.has(el)&&typeof IntersectionObserver==='function'?new IntersectionObserver(([e])=>{view.visible=e.isIntersecting;if(view.visible)mark(true)}):null
    if(io&&(isPlate||restoring))view.visible=false
-   io?.observe(el);active.set(el,{view,resize,io,domCache,kind,cleanup,triggerPulse,isPlate,inStudio});addOptic(view);mark(true)
+   io?.observe(el);active.set(el,{view,resize,io,domCache,kind,cleanup,triggerPulse,isPlate,inStudio,resetProjection});addOptic(view);mark(true)
   }catch{detach(el);el.dataset.optics='flat';updateBadge()}
  }
 
@@ -1343,7 +1571,7 @@ const Glass=(()=>{
    if(active.has(el))continue
    const k=el.dataset.lens
    if((k==='tile'||k==='tile-focus'||k==='sheet')&&watchPlate(el))continue
-   if(eager||k==='mast'||k==='dock'||k==='card'||k==='studio'||k==='orb'||k==='pill'||landing&&k==='sheet')high.push({type:'lens',el})
+   if(eager||k==='mast'||k==='dock'||k==='card'||k==='studio'||k==='orb'||k==='pill'||k==='action'||landing&&k==='sheet')high.push({type:'lens',el})
    else rest.push({type:'lens',el})
   }
   for(const el of document.querySelectorAll('[data-lens-track]'+rule))if(!tracks.has(el))high.push({type:'track',el})
@@ -1369,18 +1597,31 @@ const Glass=(()=>{
   }
  }
  const modalOpen=()=>!!(mainSheet?.open||markSheet?.open)
- function repaintLive(){
+ function nearPaint(v,point){
+  if(!point||v.cx===undefined||v.held)return true
+  const overlaps=(x,y,r)=>Math.abs(v.cx-x)<v.rx+r&&Math.abs(v.cy-y)<v.ry+r
+  return point.pointer&&overlaps(point.x,point.y,48)||point.ripples.some(r=>overlaps(r.x,r.y,Math.min(90,r.r+28)))
+ }
+ function repaintLive(point){
   if(deferArt())return
   if(reduced()||document.hidden||!webgl||!active.size||modalOpen())return
   if(typeof Deck!=='undefined'&&Deck.busy())return
   if(performance.now()<scrollLockUntil)return
   let touched=false
-  for(const q of active.values()){
-   // Idle ambient motion refreshes only lightweight floating chrome; heavy
-   // reading plates retain their cached optical texture until scroll end,
-   // interaction or a scene change.
+  for(const [el,q] of active){
+   // Keep the primary hero card in phase with the live ambient sky/field while
+   // preserving the low-overhead cache for secondary sheets and list tiles.
    if(q.inStudio)continue
-   if(!q.isPlate&&q.view.visible){q.view.repaint=true;touched=true}
+   if(q.kind==='card'&&onscreen.get(q.view)?.()&&longPlates<2){
+    q.view.exposure=undefined
+    q.view.repaint=true;touched=true
+    continue
+   }
+   if(!q.isPlate&&q.view.visible){
+    if(!nearPaint(q.view,point))continue
+    q.view.exposure=undefined
+    q.view.repaint=true;touched=true
+   }
   }
   for(const s of switches.values())if(s.view.visible){s.view.repaint=true;touched=true}
   for(const rg of ranges.values())if(rg.view.visible){rg.view.repaint=true;touched=true}
@@ -1397,13 +1638,29 @@ const Glass=(()=>{
    if(typeof Ambient!=='undefined')Ambient.ping(left+width/2,top+height/2)
   }catch{stop?.();stop=null}
  }
+ // Scroll events coalesce in the engine's rAF. Sample the moving surfaces
+ // now, and defer only the expensive DOM lettering pass to the trailing edge.
+ function followScroll(rail){
+  if(!webgl||deckHeld||armed||document.hidden||reduced())return
+  const page=rail===document
+  let n=0
+  for(const [el,q] of active){
+   if(!el.isConnected||!onscreen.get(q.view)?.()||q.inStudio||(!page&&!rail?.contains?.(el)))continue
+   if(page&&el.closest?.('dialog,#rail'))continue
+   if(!q.isPlate&&!['dock','mast','action','pill','btn'].includes(q.kind))continue
+   q.view.repaint=true;q.view.exposure=undefined
+   n++
+  }
+  if(n)webgl.wake()
+ }
  let settledScroll,ribbonRaf=0
  function stopAll(){
+  for(const q of active.values())q.resetProjection?.()
   if(stopTuning()){
    for(const q of active.values())q.view.repaint=true
    if(!document.hidden&&!reduced())webgl?.wake()
   }
-  movingList=null;deferredTiles.clear()
+  endTravel();movingList=null;deferredTiles.clear()
   clearTimeout(settledScroll);stop?.();stop=null;if(cancel)cancelAnimationFrame(cancel);cancel=0;if(ribbonRaf)cancelAnimationFrame(ribbonRaf);ribbonRaf=0}
  function set(v){muted=!!v;document.documentElement.dataset.motion=reduced()?'off':'on';if(reduced())stopAll();sync();if(typeof Ambient!=='undefined')Ambient.draw()}
  mq.addEventListener?.('change',()=>set(muted))
@@ -1444,7 +1701,8 @@ const Glass=(()=>{
    }
    return
   }
-  scrollLockUntil=performance.now()+180
+  scrollLockUntil=performance.now()+90
+  if(ready&&typeof followScroll==='function')followScroll(rail)
  }
  document.addEventListener('scroll',onAnyScroll,{capture:true,passive:true})
  // Apply persisted physics profile at boot
@@ -1455,8 +1713,8 @@ const Glass=(()=>{
   if(a){a.triggerPulse?.(hold);webgl?.light(a.view,{press:true,brief:true})}
  }
  return {
-  sync,pulse,nod,reduced,set,tune,settleTune,holdDeck,armDeck,reassembling:()=>!!restoring,stopAll,retint,showWall,repaintLive,applyPhysics,
-  mark:el=>{const q=active.get(el);if(q&&!document.hidden){q.domCache.dirty=true;q.view.dirty=true;q.view.repaint=true;webgl?.wake()}},
+  sync,pulse,nod,reduced,set,tune,settleTune,holdDeck,armDeck,followDeck,reassembling:()=>!!restoring,stopAll,retint,showWall,repaintLive,applyPhysics,
+  mark:el=>{const q=active.get(el);if(el?.dataset?.lens==='action'&&el.dataset.optics==='flat')flatDrop(el);if(q&&!document.hidden){q.domCache.dirty=true;q.view.dirty=true;q.view.repaint=true;webgl?.wake()}},
   light:el=>{const q=active.get(el);if(q)webgl?.light(q.view,{brief:true,press:true})},
   refresh:()=>{
    if(deferArt())return

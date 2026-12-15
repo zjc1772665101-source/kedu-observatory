@@ -4,7 +4,7 @@ const Motion=(()=>{
  const active=new Set(),travels=new Map()
  let glassCanvas=null,renderer=null,frame=0,queued=0,budget=false,loss=false
  function off(){return Glass.reduced()||document.hidden}
- function animate(el,frames,duration=255,extra={}){
+ function animate(el,frames,duration=180,extra={}){
   if(!el?.animate||off())return
   const anim=el.animate(frames,{duration,easing:'cubic-bezier(.22,1,.36,1)',...extra})
   active.add(anim)
@@ -134,7 +134,7 @@ const Motion=(()=>{
  function enter(el,direction=1){
   if(!el||off())return
   for(const a of active)if(a.effect?.target===el||!a.effect?.target?.isConnected)a.cancel()
-  animate(el,[{translate:(direction||1)*10+'px 0',opacity:.72},{translate:'0 0',opacity:1}],220)
+  animate(el,[{translate:(direction||1)*8+'px 0',opacity:.78},{translate:'0 0',opacity:1}],120)
  }
  function stagger(nodes,stepMs=26){
   if(off()||!nodes?.length)return

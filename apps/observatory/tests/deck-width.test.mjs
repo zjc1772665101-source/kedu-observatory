@@ -25,8 +25,8 @@ test('task body: one measurement per drag, resize cancels tracking and rebound, 
   for(let n=1;n<=24;n++)send('pointermove',190-n,10*n)
   assert.equal(capture,4)
   assert.equal(peek.hidden,false)
-  assert.equal(peek.style.transform,'translate3d('+(width+12-24).toFixed(2)+'px,0px,0) scale('+(.978+24/(width+12)*.022).toFixed(4)+')')
-  assert.equal(leaf.style.transform,'translate3d(-24.00px,0,0) scale('+(1-24/(width+12)*.022).toFixed(4)+')')
+  assert.equal(peek.style.transform,'translate3d('+(width+12-24).toFixed(2)+'px,0px,0)')
+  assert.equal(leaf.style.transform,'translate3d(-24.00px,0,0)')
  }
  const resize=next=>{
   width=next;ctx.innerWidth=next+20;hooks.resize()

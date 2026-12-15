@@ -16,7 +16,7 @@ const Deck=(()=>{
   layer.append(css)
  }
  const resetLayer=node=>{if(css)layer.replaceChildren(...(node?[css,node]:[css]));else layer.replaceChildren(...(node?[node]:[]))}
- let turnId=0,trackRibbon=null,transfer=null,glide=null,drag=null,frame=0,blockedClick=0,moving=false,swipingNow=false
+ let destination=null,turnId=0,trackRibbon=null,transfer=null,glide=null,drag=null,frame=0,blockedClick=0,moving=false,swipingNow=false
  const idle=()=>({view:'overview',logs:blankLogs(),cursor:'',reading:'made',y:0,anchor:null})
  const save=(gesture,y=scrollY,width=innerWidth)=>{
   if(!task())return
@@ -37,9 +37,10 @@ const Deck=(()=>{
  }
  function placeLeaves(x,jump,y){
   const prog=Math.min(1,Math.abs(x)/Math.max(1,Math.abs(jump)))
-  const scaleOut=(1-prog*.022).toFixed(4),scaleIn=(.978+prog*.022).toFixed(4)
-  leaf.style.transform='translate3d('+x.toFixed(2)+'px,0,0) scale('+scaleOut+')'
-  if(!peek.hidden)peek.style.transform='translate3d('+(x+jump).toFixed(2)+'px,'+y+'px,0) scale('+scaleIn+')'
+  leaf.style.transform='translate3d('+x.toFixed(2)+'px,0,0)'
+  if(!peek.hidden)peek.style.transform='translate3d('+(x+jump).toFixed(2)+'px,'+y+'px,0)'
+  if(destination&&typeof Ambient!=='undefined')Ambient.travel?.(destination.id,destination.tone,state.selected===destination.id?1-prog:prog)
+  Glass.followDeck?.(leaf,peek.hidden?null:layer.lastChild)
  }
  function flush(){
   trackRibbon?.(0);trackRibbon=null
@@ -49,6 +50,8 @@ const Deck=(()=>{
   leaf.style.removeProperty('transform');book.classList.remove('turning')
   peek.hidden=true;peek.style.removeProperty('transform')
   if(css?layer.lastChild!==css:layer.childNodes.length)resetLayer()
+  if(typeof Ambient!=='undefined')Ambient.finishTravel?.(state.selected)
+  destination=null
   Glass.holdDeck?.(false)
   delete book.dataset.arriving
   const p=$('.page-control')
@@ -122,7 +125,7 @@ const Deck=(()=>{
   if(Glass.reduced()||document.hidden||Math.abs(offset)<.4){flush();onDone?.();return}
   moving=true;book.classList.add('turning')
   const spring={x:offset,v:Math.max(-2600,Math.min(v,2600))}
-  const start=performance.now(),physics=snap?{omega:27,zeta:.84}:{omega:29,zeta:.95}
+  const start=performance.now(),physics=snap?{omega:34,zeta:1}:{omega:34,zeta:1}
   glide={spring,jump,dy,onDone,physics,width:innerWidth}
   let prev=start
   const paint=x=>join?draw(x+jump,-jump,-dy):draw(x,jump,dy)
@@ -183,7 +186,7 @@ const Deck=(()=>{
   const page=read(t,width)
   const order=selectedSequence(),next=order.list.findIndex(i=>i.id===id)
   const dir=opts.dir||Math.sign(next-order.index)
-  const slide=!opts.immediate&&!Glass.reduced()&&!document.hidden&&!wasDialog&&dir&&order.index>=0&&next>=0&&(opts.swipe||opts.nav||Math.abs(next-order.index)===1)
+  const slide=!opts.immediate&&!Glass.reduced()&&!document.hidden&&!wasDialog&&dir&&order.index>=0&&next>=0&&(opts.swipe||(opts.nav&&!expanded.matches))
   const stride=opts.span||book.clientWidth+12
   // A neighbour tap and a drag share the same spring and optical budget.
   // Do not rasterize the new backdrop or its log against a moving page.
@@ -193,6 +196,7 @@ const Deck=(()=>{
   if(slide){
    moving=true;swipingNow=!!staged
    if(linked){
+    destination=backdropFor(t)
     if(typeof beginRibbonTrack==='function')trackRibbon=beginRibbonTrack()
     Glass.holdDeck?.(true)
    }
@@ -288,18 +292,23 @@ const Deck=(()=>{
  function start(e){
   blockedClick=0
   if(drag){if(e.pointerId!==drag.id)cancel();return}
-  if(!task()||popup.open||e.button!==0||e.isPrimary===false||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)return
+  if(!task()||popup.open||(state.collabOpen&&!expanded.matches)||e.button!==0||e.isPrimary===false||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey)return
   const group=e.target.closest('#book,.page-control')
-  if(!group||e.target.closest('input,textarea,select,a,[contenteditable],.ruler,.views,.trace,.inputbox,.pick,.log-filters,summary,pre,.slide-track,.task-ribbon,.mark-kit,.msg-stream,.composer,.policy-sheet,.quick-prompts'))return
+  // The whole correspondence sheet is a reading surface. Only the control
+  // under the finger owns its own gesture, not its card, row or descendants.
+  if(!group||e.target.closest('#taskCollab,.task-chat-fab,input,textarea,select,a,[contenteditable],.ruler,.views,.trace,.inputbox,.pick,.log-filters,summary,pre,.slide-track,.task-ribbon,.mark-kit,.collab-grid button:not(.q-chip),[data-lens-track],[data-glass-switch],[role="slider"]'))return
   const mouse=e.pointerType==='mouse'
   if(mouse&&expanded.matches&&!e.target.closest('.page-control,.hero-meta,.brief,.hero-content,#book')||mouse&&expanded.matches&&e.target.closest('h1,p,.next,button:not(.turn,.switcher)'))return
   const edge=Math.max(25,Math.min(38,innerWidth*.07))
-  if(e.clientX<edge||e.clientX>innerWidth-edge||getSelection()?.toString()&&!mouse)return
+  const selected=mouse?null:getSelection()
+  if(e.clientX<edge||e.clientX>innerWidth-edge||selected&&readingSelection(selected))return
   const {list,index}=selectedSequence()
   if(index<0||list.length<2)return
   // Don't snap the previous page to its destination on a mere pointerdown.
   // On horizontal lock the previous spring is inherited, including velocity.
-  Glass.armDeck?.(true)
+  // Glass must respond to contact before direction is known. On horizontal
+  // lock only the visible pair and the switcher refresh as they move.
+  if(!e.target.closest('[data-lens]'))Glass.armDeck?.(true)
   drag={previews:new Map(),width:innerWidth,id:e.pointerId,origin:state.selected,x:e.clientX,y:e.clientY,span:book.clientWidth+12,
    time:e.timeStamp,prevX:e.clientX,prevT:e.timeStamp,v:0,locked:false,offset:0,dir:0,
    next:list[index+1],prev:list[index-1],capture:group,from:e.target,peekY:0}
@@ -390,10 +399,16 @@ const Deck=(()=>{
    $('.page-control')?.style.setProperty('--drag',Math.max(-1,Math.min(1,dx/(d.span*.25))).toFixed(3))
   }
  }
+ function backdropFor(t){
+  if(!t||typeof Ambient==='undefined'||!Ambient.travel)return null
+  const f=facts(t)
+  return {id:t.id,tone:f.unclosed?'blocked':f.stale?'review':t.phase}
+ }
  function syncSide(d){
   const dir=d.dir,target=dir>0?d.next:d.prev
   if(dir!==d.paintedDir){
    d.paintedDir=dir
+   destination=backdropFor(target)
    if(!Glass.reduced()&&target){
     d.peekY=d.yAtLock-prepare(target,d)
     peek.style.transformOrigin='50% '+(d.pivot-d.peekY)+'px'

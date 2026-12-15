@@ -130,6 +130,7 @@ test('默认最新原文只保留一次，历史定位及筛选回放继续展�
 test('尺面的序号与历史状态分开渲染，图标按钮仍有明确名称',()=>{
  const t=cases().trace()
  assert.match(t,/id="traceIndex">5 \/ 5<\/span><span id="tracePhase"> · 最新/)
- assert.match(t,/aria-label="逐条看"/)
+ assert.match(t,/class="trace-span"/)
+ assert.match(t,/时间轴回看/)
  assert.match(t,/aria-label="回到最新"/)
 })

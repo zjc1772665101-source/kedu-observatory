@@ -1,7 +1,7 @@
 import {messageEventsOn,notifyMessage,wakeOutboxOn,wakeOutboundOn,dispatchMessageWake,drainWakeOutbox,readWakeReceipts} from './inbox-events.mjs'
 import {talkWeb,talkOn} from './coordinator-chat.mjs'
 import {immediateInboxRecord,inboxOn} from './coordinator-inbox.mjs'
-import {patrolOn,patrolSave,patrolTick,patrolRead,patrolEdit,patrolPost,patrolStatus} from './patrol-server.mjs'
+import {patrolOn,patrolSave,patrolTick,patrolRead,patrolEdit,patrolPost,patrolStatus,patrolCheck} from './patrol-server.mjs'
 import {reportMCP,reportSnapshot,dailyRead,dailyEdit,stopLedger,actorPacket} from './reports.mjs'
 import {pulseInput,pulseFingerprint,pulseSignature,pulseMerge} from './pulse.mjs'
 import {snapshot,advance,maxBytes,ensure,terminal} from './contract.mjs'
@@ -140,7 +140,7 @@ export function makeWorker(html,reportTransport,wakeTransport,pwa){
      ['authorization','oai-sites-authorization','x-note-signature','x-observed-seconds'].some(k=>h.has(k))||
      h.get('origin')!==url.origin||h.has('sec-fetch-site')&&h.get('sec-fetch-site')!=='same-origin')return err(403)
     if(!/^application\/json(?:; *charset=utf-8)?$/i.test(h.get('content-type')||'')||h.has('content-encoding'))return err(400)
-    let input;try{input=JSON.parse(await limitedBody(req,20000))}catch(e){return err(e.message==='TOO_LARGE'?413:400)}
+    let input;try{input=JSON.parse(await limitedBody(req,644000))}catch(e){return err(e.message==='TOO_LARGE'?413:400)}
     if(!input||Object.keys(input).length!==2||!Object.hasOwn(input,'args'))return err(400)
     try{
      const useOutbox=input.op==='send'&&wakeOutboxOn(env)&&wakeOutboundOn(env)
@@ -320,7 +320,7 @@ export function makeWorker(html,reportTransport,wakeTransport,pwa){
     try{body=await limitedBody(req,512);value=JSON.parse(body);ensure(JSON.stringify(value)===body)}catch{return err(400)}
     if(!enabled&&!value?.intent&&value?.period!==0)return err(404)
     if(patrolOn(env)&&value?.generation==='patrol-v1'){
-     try{return respond(200,await patrolEdit(env.DB,value))}catch{return err(409)}
+     try{return respond(200,await (value.intent==='read-now'?patrolCheck:patrolEdit)(env.DB,value))}catch{return err(409)}
     }
     if(value?.intent==='end-role'){
      if(!enabled||env.KEDU_OWNER_RELEASE!=='specific-v1')return err(404)

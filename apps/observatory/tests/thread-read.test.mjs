@@ -324,7 +324,7 @@ test('快捷追问标清直接发送；在途反馈归本人，不能把输入�
  f.handlers.input({target:draft})
  const ready=f.render()
  a.match(ready,/class="quick-prompts" role="group"/)
- a.match(ready,/data-prompt-label[^>]*>一键发送</)
+ a.doesNotMatch(ready,/一键发送|class="quick-label"/)
  const request=f.ui.setPrompt(1),busy=f.render()
  a.match(busy,/data-prompt-label[^>]*>发送中…</)
  a.match(busy,/aria-busy="true"[^>]*aria-label="核查阻塞"/)
@@ -333,7 +333,7 @@ test('快捷追问标清直接发送；在途反馈归本人，不能把输入�
  a.equal(await f.ui.setPrompt(0),false)
  a.equal(await request,true);a.equal(draft.value,'还未发出的另一句话')
  a.deepEqual(f.calls.filter(c=>c.op==='send').map(c=>c.args.body),[f.ui.QUICK_PROMPTS[1][1]])
- const done=f.render();a.match(done,/data-prompt-label[^>]*>一键发送</)
+ const done=f.render();a.doesNotMatch(done,/一键发送|class="quick-label"/)
  a.match(done,/class="action-send" aria-label="发送原话"[^>]+data-state="idle"/)
 })
 test('滑动核查不能把备忘显示为正在保存，草稿在回执后依然存在',async()=>{
@@ -357,4 +357,35 @@ test('原文在途时继续编辑，只给提交过的版本显示发送反馈',
  a.equal(await req,true);a.equal(draft.value,'第二条留着不发')
  a.deepEqual(f.calls.filter(c=>c.op==='send').map(c=>c.args.body),['第一条'])
  a.match(f.render(),/class="action-send" aria-label="发送原话"[^>]+data-state="idle"/)
+})
+
+test('仅消息端异常时提示自动重试，未变的收件箱恢复也会清提示，旧记录不丢',async()=>{
+ const f=controlled(),items=[{id:'1',body:'不丢这一条',createdAt:now}]
+ await f.ui.syncLive()
+ f.pending.shift()(items);await immediate()
+ a.doesNotMatch(f.render(),/消息未更新/)
+ await f.ui.syncLive()
+ f.pending.shift()(null);await immediate()
+ a.match(f.render(),/消息未更新 · 正在重试/);a.match(f.render(),/不丢这一条/)
+ f.state.selected='b';a.doesNotMatch(f.render(1),/消息未更新/)
+ f.pending.shift()([]);await immediate()
+ f.state.selected='a';f.state.pause=true;a.match(f.render(),/消息未更新 · 已暂停刷新/)
+ f.state.pause=false;await f.ui.syncLive()
+ f.pending.shift()(items);await immediate()
+ a.doesNotMatch(f.render(),/消息未更新/);a.match(f.render(),/不丢这一条/)
+})
+
+test('协作：交错回报仍逐条正序，转述保留作者，迟到的回话可追溯原问',async()=>{
+ const f=controlled(),time=n=>new Date(1762550100000+1000*n).toISOString()
+ await f.ui.syncLive()
+ f.pending.shift()([
+  {id:'A',body:'第一问',createdAt:time(1),luo:'迟到的回答',luoAt:time(5)},
+  {id:'B',body:'第二问',createdAt:time(2),luo:'较早的回答',luoAt:time(3),child:'补充说明',childAt:time(4)}
+ ])
+ await immediate()
+ const h=f.render()
+ a.deepEqual([...h.matchAll(/data-message="([^"]+)"/g)].map(m=>m[1]),['chat:A','chat:B','chat:B:luo','chat:B:child','chat:A:luo'])
+ a.match(h,/子代理原话 · 洛转发/)
+ a.match(h,/回复：第一问/)
+ a.equal(f.ui.entryCount(f.tasks[0]),5)
 })

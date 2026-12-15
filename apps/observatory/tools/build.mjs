@@ -19,7 +19,7 @@ const license=['Liquid Glass 492a1cb237877e3b424ae0d67974dda73cddd10e\nhttps://g
 const contract=noExport(file('src/contract.mjs')),net=noExport(file('src/net.mjs')),handler=noExport(file('src/handler.mjs'))
 const symbols='phases,kinds,sources,resourceStates,terminal,maxBytes,ensure,eventKey,snapshot,advance,stateOf'
 const contractModule='const {'+symbols+'}=(()=>{'+contract+'\nreturn {'+symbols+'}})();'
-const clientFiles=['glass','imprint','views','overview','motion','bench','interaction','deck','patrol']
+const clientFiles=['glass','imprint','views','overview','motion','bench','photos','interaction','deck','patrol']
 if(existsSync('src/ambient.js'))clientFiles.unshift('ambient')
 if(existsSync('src/collab-ui.js'))clientFiles.splice(clientFiles.indexOf('patrol'),0,'collab-ui')
 if(existsSync('src/studio.js'))clientFiles.splice(clientFiles.indexOf('patrol'),0,'studio')

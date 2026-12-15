@@ -230,12 +230,12 @@ test('Studio: 18 distinct fields, six palette sheets, live custom ink and local 
   api.paintThemeProof(tile,key)
   palettes.add(tile.events[0][1])
   if(key==='starry'){
-   assert.equal(tile.events[0][1],'#030303')
+   assert.equal(tile.events[0][1],'#0a0a0b')
    assert.ok(tile.events.filter(([op,ink])=>op==='fillRect'&&ink==='#fffdf4').length>=50)
   }
  }
- assert.equal(palettes.size,6)
- assert.deepEqual(Array.from(api.DARK_THEMES),['night','ember','starry'])
+ assert.equal(palettes.size,10)
+ assert.deepEqual(Array.from(api.DARK_THEMES),['starry','night','slate','plum','ember'])
  assert.equal(prefsNow().asciiScale,1.45)
  assert.equal(prefsNow().asciiColor,'#cc5501')
 })
@@ -274,10 +274,10 @@ function studioMarkup(){
  return markup
 }
 
-test('Studio: optical canvases stay separate from all 36 studio specimens with and without WebGL',()=>{
+test('Studio: optical canvases stay separate from all 48 studio specimens with and without WebGL',()=>{
  const markup=studioMarkup()
  const tiles=Array.from(markup.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g),m=>m[1]).filter(html=>html.includes('<canvas '))
- assert.equal(tiles.length,36)
+ assert.equal(tiles.length,48)
  // [data-lens] > canvas:not(.tide) is positioned absolutely, and hidden in fallback.
  for(const html of tiles){
   assert.doesNotMatch(html,/^<canvas /,'a preview is being treated as an optical layer')
@@ -289,9 +289,10 @@ test('Studio: optical canvases stay separate from all 36 studio specimens with a
  assert.doesNotMatch(css,/\.st-(?:art|tone|study)(?::hover)?\s+canvas\{/)
 })
 
-test('Studio: six studio materials, four physics levels, current family opens first, collapsed previews stay lazy',()=>{
+test('Studio: ten studio materials, four physics levels, current family opens first, collapsed previews stay lazy',()=>{
  const markup=studioMarkup()
- assert.equal((markup.match(/data-theme-proof=/g)||[]).length,6)
+ assert.equal((markup.match(/data-theme-proof=/g)||[]).length,10)
+ assert.equal((markup.match(/data-art-wall-proof=/g)||[]).length,8)
  assert.equal((markup.match(/data-subject-proof=/g)||[]).length,18)
  assert.equal((markup.match(/data-action="studioPhysics"/g)||[]).length,4)
  assert.match(markup,/data-action="studioTheme" data-value="starry"[^>]+aria-pressed="true"/)

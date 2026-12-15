@@ -46,6 +46,18 @@ export async function patrolRead(db){
  }
  return {stream:s.stream,revision:s.revision,records}
 }
+// The check button reads the saved record, not a second message or a
+// manual policy edit. Keep report/progress, next due and pause untouched.
+export async function patrolCheck(db,a){
+ ensure(Object.keys(a).sort().join(' ')==='attempt generation id intent'&&a.intent==='read-now'&&a.generation==='patrol-v1')
+ const s=await currentSnapshot(db),t=s?.tasks.find(x=>x.id===a.id&&x.attempt===a.attempt)
+ ensure(t&&!['accepted','cancelled'].includes(t.phase))
+ const at=seconds()
+ const out=await db.prepare('UPDATE task_patrol SET checked=?,checked_rev=?,checks=checks+1 WHERE stream=? AND task=? AND attempt=? AND (checked IS NULL OR checked<=?) AND EXISTS(SELECT 1 FROM snapshot WHERE slot=1 AND revision=?)')
+  .bind(at,s.revision,s.stream,t.id,t.attempt,at,s.revision).run()
+ ensure(out.meta.changes===1)
+ return {id:t.id,attempt:t.attempt,phase:t.phase,revision:s.revision,source:'saved_record',checkedAt:at}
+}
 export async function patrolEdit(db,a){
  const {stream,id,attempt,period,edit,generation}=a
  ensure(generation==='patrol-v1'&&stream==='counter-feed'&&Number.isSafeInteger(edit)&&Number.isSafeInteger(attempt)&&typeof id==='string'&&(period===0||validPeriod(period)))

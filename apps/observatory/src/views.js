@@ -20,6 +20,17 @@ const fullFormatter=new Intl.DateTimeFormat('zh-CN',{...dtZone,year:'numeric',mo
 const clock=x=>tf.format(new Date(x)), full=x=>fullFormatter.format(new Date(x)), short=x=>df.format(new Date(x))+' '+clock(x)
 const now=()=>state.mode==='sample'&&state.data?Date.parse(state.data.observedAt):Date.now()
 const age=(x,time=now())=>{const n=Math.floor((time-Date.parse(x))/1000);return n<0?'时间待校准':n<60?n+' 秒前':n<3600?Math.floor(n/60)+' 分钟前':n<86400?Math.floor(n/3600)+' 小时前':Math.floor(n/86400)+' 天前'}
+const railDate=(x,time=now())=>{
+ const ms=Date.parse(x),n=Math.floor((time-ms)/1000)
+ if(!Number.isFinite(ms))return ''
+ if(n<0)return '待校准'
+ if(n<60)return '刚刚'
+ if(n<3600)return Math.floor(n/60)+' 分钟前'
+ if(n<86400)return Math.floor(n/3600)+' 小时前'
+ if(n<7*86400)return Math.floor(n/86400)+' 天前'
+ const d=new Date(ms),nowD=new Date(time)
+ return d.getFullYear()===nowD.getFullYear()?df.format(d):d.getFullYear()+'/'+df.format(d)
+}
 const when=(x,withDay=false)=>'<time datetime="'+esc(x)+'" title="'+full(x)+' 北京时间">'+(withDay?short(x):clock(x))+'</time>'
 const badge=(phase,words,watch='')=>'<span class="tag '+phase+'"'+(watch?' data-live-badge="'+esc(watch)+'"':'')+'>'+icon(phaseGlyph[phase],15)+esc(words||(phase==='blocked'?'遇到问题':phases[phase]))+'</span>'
 const task=()=>state.data?.tasks.find(t=>t.id===state.selected)
@@ -116,28 +127,58 @@ function heading(caption,count='',tail=''){return '<div class="section-title"><h
 function modeText(){return ({sample:'示例',file:'本地快照',live:VARIANT==='qa'?'测试':'私有'})[state.mode]}
 const testing=()=>state.mode==='sample'||(state.mode==='live'&&VARIANT==='qa')
 
+function decisionTasks(){
+ return all().filter(t=>{
+  if(personallyHandled(t))return false
+  const f=facts(t)
+  return f.unclosed||f.blocked||['blocked','failed','review'].includes(t.phase)
+ }).sort((a,b)=>flag(a)-flag(b)||b.updatedAt.localeCompare(a.updatedAt))
+}
+function renderActionBanner(){
+ const slot=$('#actionBanner');if(!slot)return
+ const list=decisionTasks()
+ if(!list.length){
+  if(slot._sig){slot.innerHTML='';slot._sig=''}
+  return
+ }
+ const first=list[0],f=facts(first)
+ const kind=f.unclosed?'待释放':(f.blocked||['blocked','failed'].includes(first.phase))?'待拍板':'待验收'
+ const sig=list.length+'|'+first.id+'|'+kind+'|'+first.title
+ if(slot._sig===sig)return
+ slot._sig=sig
+ slot.innerHTML='<div class="action-banner" role="region" aria-label="待我决策与验收">'+
+  button('task','<span class="ab-dot" aria-hidden="true"></span><b>'+list.length+' 项'+kind+'</b><span class="ab-title">'+esc(first.title)+'</span><span class="ab-go">直达'+icon('ChevronRight',14)+'</span>','','ab-main',first.id)+
+  (list.length>1?button('alerts','全部 '+list.length+' 项','','ab-all'):'')+'</div>'
+}
 function renderPulseStrip(){
  const el=$('#pulseStrip');if(!el)return
  const tasks=all()
- if(!tasks.length){el.innerHTML='';el._summary='';return}
  const urgent=alertCount()
- const charging=tasks.filter(t=>t.resources.some(r=>r.state==='active'||r.state==='releasing'||r.state==='unknown')).length
- // The same inbox rules as the task rail. A personal mark never certifies the work.
- const summary=tasks.filter(listedAsActive).length
- const markup='<span class="pulse-count">'+summary+' 项进行中</span>'+
-  (urgent?button('alerts','<i></i><span>'+urgent+' 项需关注</span>','','pulse-link danger'):'')+
-  (charging?button('portfolio','<span>资源 '+charging+'</span>','Cpu','pulse-link warn','cost','aria-label="查看 '+charging+' 项资源状态"'):'')
+ if(!tasks.length){el.innerHTML='';el._summary='';return}
+ const {list,index}=selectedSequence()
+ const filterName=({all:'全部',active:'进行',watch:'关注',done:'完成',later:'稍后',handled:'已处理',inbox:'待处理'})[state.filter]||'进行'
+ const mobileRank=button('drawer','<span>'+esc(filterName)+' · '+(index>=0?(index+1)+'/'+list.length:list.length)+'</span>'+icon('ChevronDown',14),'','mast-mobile-pick','','aria-label="切换任务列表"')
+ const mobileMenu=ib('drawer','打开任务列表','List','mast-mobile-menu')
+ const deskAlert=urgent?button('alerts','<i></i><span>'+urgent+' 需关注</span>','','pulse-link danger'):''
+ const markup=mobileMenu+mobileRank+deskAlert
  if(el._summary!==markup){el.innerHTML=markup;el._summary=markup}
 }
 function ops(){
  const feed=state.mode==='live'
+ const chatOn=feed&&document.documentElement.dataset.luoChat==='on'
+ const unread=typeof Collab!=='undefined'?(Collab.totalUnread?.()??0):0
+ const unreadDot=unread?'<span class="collab-unread-badge">'+(unread>99?'99+':unread)+'</span>':''
  renderPulseStrip()
- $('#command').innerHTML=button('jump','<kbd>'+(/Mac|iPhone|iPad/.test(typeof navigator==='undefined'?'':navigator.platform)?'⌘ K':'Ctrl K')+'</kbd>','Search','quick-open','','aria-label="快速切换任务与操作"')+'<span class="mast-divider" aria-hidden="true"></span>'
- $('#ops').innerHTML=button('data','<i class="status-dot" aria-hidden="true"></i><span>'+esc(modeText())+'</span>'+icon('ChevronDown',14),'','source-lens','','aria-haspopup="dialog" title="数据来源与导入"')+
- (feed?ib('refresh','立即刷新','RefreshCw','target-refresh'):'')+
- (feed&&document.documentElement.dataset.luoChat==='on'?ib('luoChat','与洛对话','MessagesSquare','studio-open'):'')+
- ib('studio','光境、自定义壁纸、ASCII 与液态玻璃工坊','Sparkles','studio-open')+
- ib('settings','快捷键与系统设置','Settings2')
+ $('#command').innerHTML=button('jump','<span class="quick-hint">搜索任务…</span><kbd>'+(/Mac|iPhone|iPad/.test(typeof navigator==='undefined'?'':navigator.platform)?'⌘K':'Ctrl K')+'</kbd>','Search','quick-open','','aria-label="快速切换任务与操作"')
+ const moreItems=button('data','<i class="status-dot" aria-hidden="true"></i><span>数据来源 · '+esc(modeText())+'</span>','','source-lens mast-more-item','','aria-haspopup="dialog" title="数据来源与导入"')+
+  (feed?button('refresh','立即刷新','RefreshCw','mast-more-item target-refresh'):'')+
+  button('studio','光境与壁纸工坊','Sparkles','mast-more-item studio-open')+
+  button('settings','快捷键与系统设置','Settings2','mast-more-item')+
+  button('portfolio','任务总览','LayoutDashboard','mast-more-item')+
+  button('map','跨任务活动图谱','ChartNoAxesCombined','mast-more-item')+
+  button('about','关于刻度','Info','mast-more-item')
+ $('#ops').innerHTML=(chatOn?button('luoChat','<span class="luo-avatar-dot" aria-hidden="true">洛</span><span class="luo-btn-label">洛 · 全局</span>'+unreadDot,'','mast-chat-btn','','aria-label="打开与洛对话（全局）" title="与洛对话（全局 / 协作双页签）"'):'')+
+  '<details class="mast-more" id="mastMore"><summary class="ib mast-more-btn" aria-label="更多操作与设置" title="数据来源、刷新、外观与设置">'+icon('Ellipsis',18)+'<i class="mast-more-dot" aria-hidden="true" hidden></i></summary><div class="mast-more-menu" role="menu">'+moreItems+'</div></details>'
 }
 function connectionHealth(){
  const feed=state.mode==='live',x=state.link
@@ -177,12 +218,14 @@ function syncLine(taskOnly=false,painting=false){
   const label=historical||facts(task()).stale?'上次计划':'下一步'
   if(plan.nodeValue!==label)plan.nodeValue=label
  }
- const badgeEl=$('.source-lens')
+ const badgeEl=$('.source-lens'),moreDot=$('.mast-more-dot')
+ const hasTrouble=(!healthy||state.pause)&&x!=='loading'&&(x!=='none'||!!d?.tasks.length)
  if(!taskOnly&&badgeEl){
-  badgeEl.classList.toggle('trouble',(!healthy||state.pause)&&x!=='loading'&&(x!=='none'||!!d?.tasks.length))
+  badgeEl.classList.toggle('trouble',hasTrouble)
   badgeEl.setAttribute('aria-label',modeText()+' · '+health+'，打开数据来源')
   badgeEl.title=health+(feed&&state.checkedAt?'，页面上次读取 '+clock(state.checkedAt):'')+' · 数据来源'
  }
+ if(!taskOnly&&moreDot)moreDot.hidden=!hasTrouble
  if(!taskOnly&&$('#sync strong')?.textContent!==health)$('#sync').innerHTML='<div class="signal"><strong>'+health+'</strong></div>'
  const notes=[]
  if(task()&&facts(task()).noMovement)notes.push((task().confirmedAt?'已收到状态回报，但':'')+'超过 '+duration(task().staleAfter)+' 未见新进展。')
@@ -200,7 +243,7 @@ function syncLine(taskOnly=false,painting=false){
   tray._notice=html;tray.innerHTML=html
   if(restore)(tray.querySelector('button')||$('.target-refresh'))?.focus({preventScroll:true})
  }
- if(!taskOnly){renderPulseStrip();syncResources()}
+ if(!taskOnly){renderPulseStrip();if(typeof renderActionBanner==='function')renderActionBanner();syncResources()}
  changeBar()
  if(!taskOnly){
   const scope=$('#scope'),message=testing()?'示例与沙盒数据，不代表线上任务。':state.mode==='file'?'仅在本页读取。':'私有通道 · 北京时间。'
@@ -208,7 +251,7 @@ function syncLine(taskOnly=false,painting=false){
  }
  if(pin)afterRead(pin)
 }
-const taskCounts=(n,alert)=>[['all','全部',n],['active','进行',all().filter(listedAsActive).length],['watch','关注',alert],['done','完成',all().filter(listedAsDone).length]]
+const taskCounts=(n,alert)=>[['watch','需关注',alert],['active','进行中',all().filter(listedAsActive).length],['done','已完成',all().filter(listedAsDone).length],['all','全部',n]]
 function filterTabs(n,alert){
  return '<div class="tabs" id="filters" data-lens-track aria-label="任务筛选">'+taskCounts(n,alert).map(([k,v,count])=>button('filter','<span>'+v+'</span>'+(k==='watch'?'<b'+(count?'':' hidden')+'>'+count+'</b>':''),'','filter',k,(state.filter===k?'data-lens="pill" ':'')+'aria-pressed="'+(state.filter===k)+'" aria-label="'+v+'，'+count+' 项"')).join('')+'</div>'
 }
@@ -259,9 +302,9 @@ function taskRows(rows=visibleTasks(),entry=rows.find(t=>t.id===state.selected)|
   const staleTag=f.stale&&(f.blocked||['blocked','failed'].includes(t.phase))?'<span class="task-stale-dot">· 过期</span>':''
   const cost=compactCharge(t,f)
   const costTag=cost?'<span class="task-cost-pill" data-cost-for="'+esc(t.id)+'">'+esc(cost)+'</span>':''
-  return triageRow(t,button('task','<span class="task-top"><strong>'+esc(title)+'</strong>'+(state.newIds?.has(t.id)?'<b class="new-item">新</b>':'')+'<time title="记录更新于 '+full(t.updatedAt)+'"><span data-age="'+t.updatedAt+'">'+age(t.updatedAt)+'</span></time></span>'+
+  return triageRow(t,button('task','<span class="task-top"><strong>'+esc(title)+'</strong>'+(state.newIds?.has(t.id)?'<b class="new-item">新</b>':'')+'<time title="记录更新于 '+full(t.updatedAt)+'"><span data-age="'+t.updatedAt+'">'+railDate(t.updatedAt)+'</span></time></span>'+
   '<span class="task-bot">'+phaseBadge(t,f)+staleTag+'<span class="task-value" data-daily-title="'+esc(t.id)+'" data-fallback="'+esc(tail||t.actor.name)+'">'+esc(tail||t.actor.name)+'</span>'+costTag+'</span>'+findHint(cue)+miniBar,
-  '','task-card'+(t.id===state.selected?' chosen':'')+(f.stale?' dusty':''),t.id,(cue?'data-found="'+esc(cue)+'" ':'')+'tabindex="'+(t===entry?'0':'-1')+'" aria-current="'+(t.id===state.selected?'true':'false')+'" title="'+esc(t.group+' / '+title+'　'+t.actor.name)+'"'),'rail-entry',t===entry)
+  '','task-card'+(t.id===state.selected?' chosen':'')+(f.stale?' dusty':''),t.id,(f.stale?'data-stale="1" ':'')+(cue?'data-found="'+esc(cue)+'" ':'')+'tabindex="'+(t===entry?'0':'-1')+'" aria-current="'+(t.id===state.selected?'true':'false')+'" title="'+esc(t.group+' / '+title+'　'+t.actor.name)+'"'),'rail-entry',t===entry)
  }).join('')
 }
 function selectedSequence(){
@@ -348,6 +391,20 @@ function asciiBadgeText(){
  const eff=Ambient.effective()
  return styleLabel(eff.style)+' · '+subjectLabel(eff.subject)
 }
+function collabEntryMarkup(t,mobile=false){
+ if(!t)return ''
+ const total=typeof Collab!=='undefined'?(Collab.entryCount?.(t)??Collab.messagesFor(t.id).length):0
+ const unread=typeof Collab!=='undefined'?(Collab.unreadFor?.(t)??0):0
+ const polOn=typeof Collab!=='undefined'&&Collab.policyActive(t)
+ const open=!!state.collabOpen
+ const badgeNum=unread?'<span class="collab-entry-count">'+(unread>99?'99+':unread)+'</span>':''
+ const totalSub=!mobile&&total?'<small class="collab-entry-total">'+total+'</small>':''
+ const dot=polOn&&!unread?'<i class="dot-unread" aria-label="已配置核查 · 近期有轮询"></i>':''
+ if(mobile){
+  return button('taskCollab',icon('MessagesSquare',19)+badgeNum+dot,'','task-chat-fab'+(open?' active':''),t.id,'data-lens="dock" aria-expanded="'+open+'" aria-controls="taskCollab" aria-label="当前任务协作对话'+(unread?'，'+unread+' 条未读':total?'，共 '+total+' 条记录':'')+'" title="当前任务协作对话"')
+ }
+ return button('taskCollab',icon('MessagesSquare',16)+'<span>任务协作</span>'+totalSub+badgeNum+dot,'','task-collab-trigger'+(open?' active':''),t.id,'data-lens="btn" aria-expanded="'+open+'" aria-controls="taskCollab" aria-label="打开当前任务协作侧面板'+(unread?'，'+unread+' 条未读':total?'，共 '+total+' 条记录':'')+'" title="当前任务协作对话（快捷键 3）"')
+}
 function selection(quiet=false){
  const bar=$('#phoneNav'),note=$('#selection')
  if(expanded.matches||!task()){
@@ -355,6 +412,7 @@ function selection(quiet=false){
   if(note.firstChild)note.replaceChildren()
   return
  }
+ renderPulseStrip()
  const handoff=typeof Deck!=='undefined'&&Deck.swiping()
  const {list,index}=selectedSequence(),hidden=index<0
  const back=hidden?null:list[index-1],front=list[index+1],count=list.length
@@ -367,20 +425,16 @@ function selection(quiet=false){
   note.innerHTML='<div class="aside-note" data-lens="tile" data-tint="accent">'+(count?'当前详情不在列表中':'本组无匹配')+action+'</div>'
  }else if(note.firstChild)note.replaceChildren()
  const part=(t,dir)=>button('turn',icon('ChevronRight',21),'','turn '+(dir>0?'forward':'back'),String(dir),'aria-label="'+(dir>0?'下一项':'上一项')+(t?'：'+esc(t.title):'')+'" title="'+(t?esc(t.title):'')+'"'+(t?'':' disabled'))
- const top=Math.min(Math.max(0,index-3),Math.max(0,count-7))
- const dots=list.slice(top,top+7).map((t,j)=>'<i class="'+(j+top===index?'here':facts(t).blocked||['failed','blocked'].includes(t.phase)?'issue':'')+'"></i>').join('')
  const filterName=({all:'全部',active:'进行',watch:'关注',done:'完成',later:'稍后',handled:'已处理',inbox:'待处理'})[state.filter]||'列表'
  const groupName=state.search?.trim()?'搜索':filterName
- const rank=count?'<span class="pager-group">'+groupName+'</span><span class="pager-rank">'+(index>=0?(index+1)+'<i>/</i>'+count:'筛选 '+count)+'</span>':'<span>列表</span>'
- const pager=button('drawer','<span class="pager-line">'+icon('List',17)+rank+'</span>'+(count>1?'<span class="pips" aria-hidden="true">'+dots+'</span>':''),'','switcher','','aria-label="切换任务，'+(index>=0?'第 '+(index+1)+' 项，共 '+count+' 项':'已筛选 '+count+' 项')+'" title="打开任务列表"')
- const urgent=alertCount()
- const fold='<div class="page-control '+(!several?'solo':'')+'" aria-label="切换任务" role="group" data-lens="dock">'+(several?part(back,-1):'')+pager+(several?part(front,1):'')+'</div>'
- const ribbon=bar.querySelector('.task-ribbon')
- const park=quiet&&several&&!handoff?pinList(ribbon,true):null
- const steadyRibbon=several&&(reuseRibbon(ribbon,list,handoff)||quiet&&!handoff&&patchRibbon(ribbon,list))
+ const hasIssue=list.some(t=>facts(t).blocked||['failed','blocked'].includes(t.phase))
+ const issueDot=hasIssue?'<i class="pager-issue-dot" aria-hidden="true"></i>':''
+ const rank=count?'<span class="pager-group">'+groupName+'</span><span class="pager-rank">'+(index>=0?(index+1)+'<i>/</i>'+count:'筛选 '+count)+'</span>'+issueDot:'<span>列表</span>'
+ const pager=button('drawer','<span class="pager-line">'+icon('List',17)+rank+'</span>','','switcher','','aria-label="切换任务，'+(index>=0?'第 '+(index+1)+' 项，共 '+count+' 项':'已筛选 '+count+' 项')+'" title="打开任务列表"')
+ const fab=collabEntryMarkup(task(),true)
+ const fold='<div class="page-control '+(!several?'solo':'')+'" aria-label="切换任务" role="group" data-lens="dock">'+(several?part(back,-1):'')+pager+(several?part(front,1):'')+'</div>'+fab
  const reset=filtered&&(!hidden||elsewhere)?scopeButton(filterName,count):''
- const attention=urgent?button('alerts',String(urgent),'CircleAlert','alert-mobile','','aria-label="'+urgent+' 项需要关注" title="需要关注"'):''
- const mobIndex='<div class="mobile-index">'+attention+reset+'</div>'+(!several||steadyRibbon?'':taskRibbonMarkup(list))
+ const mobIndex=reset?'<div class="mobile-index">'+reset+'</div>':''
  const bookmark=button('returnTop','<strong>'+esc(task()?.title)+'</strong><span id="bookmarkOrigin">'+bookmarkContext()+'</span>'+phaseBadge(task())+icon('ChevronDown',16),'','bookmark','','aria-describedby="bookmarkOrigin" aria-label="回到顶部：'+esc(task()?.title)+'" hidden')
  bar.classList.toggle('no-neighbours',!several)
  const doc=document.createElement('template')
@@ -388,19 +442,21 @@ function selection(quiet=false){
  const current=bar.querySelector('.page-control'),incoming=doc.content.querySelector('.page-control')
  const stable=current&&current.classList.contains('solo')===incoming.classList.contains('solo')
  if(!stable){
-  if(steadyRibbon)doc.content.querySelector('.mobile-index').after(ribbon)
-  bar.replaceChildren(doc.content);centerActiveRibbon();return
+  bar.replaceChildren(doc.content);updateBookmark();return
  }
  const priorIndex=bar.querySelector('.mobile-index'),freshIndex=doc.content.querySelector('.mobile-index')
- if(!handoff||priorIndex?.textContent!==freshIndex?.textContent)priorIndex?.replaceWith(freshIndex)
- if(!steadyRibbon){
-  const next=doc.content.querySelector('.task-ribbon')
-  if(next&&ribbon)ribbon.replaceWith(next)
-  else if(next)bar.querySelector('.mobile-index')?.after(next)
-  else ribbon?.remove()
- }
+ if(priorIndex&&freshIndex){if(!handoff||priorIndex.textContent!==freshIndex.textContent)priorIndex.replaceWith(freshIndex)}
+ else if(priorIndex)priorIndex.remove()
+ else if(freshIndex)bar.prepend(freshIndex)
  bar.querySelector('.bookmark')?.replaceWith(doc.content.querySelector('.bookmark'))
- const oldPin=handoff?null:current.querySelector('.pips .here')?.getBoundingClientRect()
+ const oldFab=bar.querySelector('.task-chat-fab'),nextFab=doc.content.querySelector('.task-chat-fab')
+ if(oldFab&&nextFab){
+  const lens=oldFab.querySelector(':scope > canvas[data-glass-skip]')
+  for(const key of oldFab.getAttributeNames())if(!nextFab.hasAttribute(key)&&!['data-optics','style'].includes(key))oldFab.removeAttribute(key)
+  for(const key of nextFab.getAttributeNames())oldFab.setAttribute(key,nextFab.getAttribute(key))
+  oldFab.replaceChildren(...nextFab.childNodes)
+  if(lens)oldFab.prepend(lens)
+ }else if(nextFab)current.after(nextFab)
  const nextBtns=incoming.querySelectorAll('button')
  for(const [i,btn] of current.querySelectorAll('button').entries()){
   const fresh=nextBtns[i]
@@ -410,12 +466,7 @@ function selection(quiet=false){
   btn.replaceChildren(...fresh.childNodes)
  }
  current.style.removeProperty('--drag');delete current.dataset.pull;Glass.mark(current)
- const pin=current.querySelector('.pips .here')
- if(oldPin?.width&&pin){
-  const dx=oldPin.left-pin.getBoundingClientRect().left
-  if(Math.abs(dx)>.2&&Math.abs(dx)<70)Motion.animate(pin,[{transform:'translateX('+dx+'px) scaleX(.5)'},{transform:'translateX(0) scaleX(1)'}],235)
- }
- if(!handoff){centerActiveRibbon(false,false,park);updateBookmark()}
+ if(!handoff)updateBookmark()
 }
 function centerActiveRibbon(snap=false,resizeOnly=false,park=null){
  const rail=$('.task-ribbon')
@@ -550,17 +601,18 @@ function progressFigures(t,reading){
 function progressLine(t){
  const p=t.progress
  if(!p)return ''
+ const f=facts(t)
  const {title,count,other,gap,ratio,toggle,label,mode,tail}=progressFigures(t,state.reading)
  const made=percent(p.made,p.total),primary=p.needsSave?percent(p.saved,p.total):made
- const hint=toggle?'<span class="toggle-hint">'+icon('Repeat2',15)+'</span>':''
+ const hint=toggle?'<span class="toggle-hint">切换口径</span>':''
  const sub=other?'<span class="subcount">'+esc(other)+hint+'</span>':''
  const note=sub||gap?'<span class="measure-caption">'+sub+(gap?'<small>'+esc(gap)+'</small>':'')+'</span>':''
  const pct=ratio?'<span class="digit">'+esc(ratio)+'</span>':''
- const divisions=p.total>=6&&p.total<=96?p.total:0
- const meter=made===null?'':'<span class="meter'+(divisions?' segmented':'')+'" '+(divisions?'style="--units:'+divisions+'" ':'')+'aria-hidden="true"><i class="bar-made" style="width:'+barWidth(made)+'"></i>'+(primary===null?'':'<i class="bar-primary" style="width:'+barWidth(primary)+'"></i>')+'</span>'
+ const divisions=p.total>=6&&p.total<=24?p.total:0
+ const meter=made===null?'':'<span class="meter'+(divisions?' segmented':' continuous')+'" '+(divisions?'style="--units:'+divisions+'" ':'')+'aria-hidden="true"><i class="bar-made" style="width:'+barWidth(made)+'"></i>'+(primary===null?'':'<i class="bar-primary" style="width:'+barWidth(primary)+'"></i>')+'</span>'
  const reading=p.made===null?'产出未知'+(p.total?' · 共 '+numFmt(p.total)+' '+esc(p.unit):''):title+' <strong>'+count+'</strong> '+esc(p.unit)
  const info='<span class="bar-read"><span class="readout">'+reading+'</span>'+pct+'</span>'+meter+note
- return '<div class="kpis" data-reading="'+mode+'" data-tail="'+tail+'">'+(toggle?button('reading',info,'','gauge','','aria-label="'+esc(label)+'"'):'<div class="countbar">'+info+'</div>')+'</div>'
+ return '<div class="kpis" data-reading="'+mode+'" data-tail="'+tail+'"'+(f.stale?' data-stale-read="1"':'')+'>'+(toggle?button('reading',info,'','gauge','','aria-label="'+esc(label)+'"'):'<div class="countbar">'+info+'</div>')+'</div>'
 }
 function switchReading(t,block){
  if(!t?.progress||!block)return ''
@@ -606,14 +658,17 @@ function leadMarkup(t){
  const next=planText(t),note=shortNote(t,true)
  const important=['blocked','failed'].includes(t.phase)||f.blocked
  const issue=f.blocked&&t.note&&f.blocked.note!==t.note?'<small class="block-detail">'+esc(f.blocked.name+(f.blocked.note?' · '+f.blocked.note:''))+'</small>':''
- // Age belongs beside the dated evidence, not repeated in the headline,
- // the update itself and the status chip. Keep original failures in view.
  const previous=sourceCard(t)?'任务记录 · ':important?'':'上次'+phases[t.phase]+' · '
- const stalePill=f.stale?'<span class="stale-pill">'+icon('Clock3',13)+'<span>'+previous+'超 '+duration(t.staleAfter)+(sourceCard(t)?' 未收到新确认':' 未确认')+'</span></span>':''
+ const staleNote=f.stale?previous+'超 '+duration(t.staleAfter)+(sourceCard(t)?' 未收到新确认':' 未确认'):''
+ const warnExtras=[]
+ if(f.stale)warnExtras.push(staleNote)
+ if(f.needsSave&&t.progress)warnExtras.push(numFmt(t.progress.made-t.progress.saved)+' '+t.progress.unit+'待保存')
+ if(t.resources.some(r=>r.state!=='released'&&(historicResource(r,t,f)||r.state==='releasing'||r.state==='unknown')))warnExtras.push('资源状态待核对')
+ const stalePill=warnExtras.length>1
+  ?'<details class="hero-checks"><summary class="stale-pill">'+icon('Clock3',13)+'<span>'+warnExtras.length+' 项待核对</span>'+icon('ChevronRight',12)+'</summary><ul>'+warnExtras.map(w=>'<li>'+esc(w)+'</li>').join('')+'</ul></details>'
+  :staleNote?'<span class="stale-pill">'+icon('Clock3',13)+'<span>'+esc(staleNote)+'</span></span>':''
  const clocks=stalePill+'<span class="confirmed"'+(sourceCard(t)?' data-live-times="'+esc(t.id)+'"':'')+'>'+taskTimes(t,f.stale)+'</span>'
- const meta='<div class="hero-meta">'+phaseBadge(t,f)+'<span class="live-history" '+(inHistory?'':'hidden')+'>历史快照</span>'+(triageOn()?Triage.controls(t):'')+'</div>' 
- // Keep 第 2 卷 together when balancing multi-line headlines. Do not
- // substitute spaces: selecting and copying must preserve the source.
+ const meta='<div class="hero-meta">'+phaseBadge(t,f)+'<span class="live-history" '+(inHistory?'':'hidden')+'>历史快照</span>'+(triageOn()?Triage.controls(t):'')+'</div>'
  const label=esc(t.title).replace(/第 ?(?:[0-9０-９]{1,3}|[一二三四五六七八九十百两]{1,2}) ?[卷册期部集篇章段节课页组项批天周轮次季版]/gu,'<span class="ordinal">$&</span>')
  const title='<h1>'+label+'</h1>'
  const signature=typeof Imprint==='undefined'?'':Imprint(t)
@@ -624,7 +679,7 @@ function leadMarkup(t){
   :!f.ended?'':'<div class="next finished"><b>'+icon(t.phase==='cancelled'?'Square':'CircleCheck',15)+(t.phase==='cancelled'?'已结束':'已验收')+'</b><span>'+esc(t.phase==='cancelled'?'本次尝试已取消。':t.acceptance.by+' 已确认'+(t.resources.some(r=>r.mustRelease)?'，所需资源已释放。':'。'))+'</span></div>'
  const opened=state.unfolded.has(t.id)
  const unfold=button('unfold',opened?'收起全文':'展开全文','ChevronDown','plain unfold','','aria-expanded="'+opened+'" aria-controls="briefBody" '+(opened?'':'hidden'))
- return '<article class="brief hero-glass" data-lens="card" data-phase="'+t.phase+'" data-unfolded="'+opened+'">'+signature+'<div class="hero-content" id="briefBody">'+meta+title+desc+issue+action+unfold+progressLine(t)+'<div class="colophon">'+focusFacts(t)+clocks+'</div></div></article>'
+ return '<article class="brief hero-glass" data-lens="card" data-phase="'+t.phase+'"'+(f.stale?' data-stale="1"':'')+' data-unfolded="'+opened+'">'+signature+'<div class="hero-content" id="briefBody">'+meta+title+desc+issue+progressLine(t)+action+unfold+'<div class="colophon">'+focusFacts(t)+clocks+'</div></div></article>'
 }
 function fitBrief(){
  const control=$('#hero .unfold')
@@ -679,15 +734,24 @@ function syncStepAge(t){
 function chain(t){
  const map=new Map(t.steps.map(s=>[s.id,s.name]))
  const taskStale=facts(t).stale
- let steps=t.steps.map(s=>{
+ const renderStep=s=>{
   const dependencies=s.depends.map(id=>map.get(id)).join('、')
   const long=staleStep(t,s,taskStale)
-  return button('step','<span class="node '+s.phase+'">'+icon(phaseGlyph[s.phase],15)+'</span><span class="step-main"><span class="step-top"><strong>'+esc(s.name)+'</strong>'+stepBadge(s,long)+'</span>'+
+  return button('step','<span class="node '+s.phase+'">'+icon(phaseGlyph[s.phase],14)+'</span><span class="step-main"><span class="step-top"><strong>'+esc(s.name)+'</strong>'+stepBadge(s,long)+'</span>'+
   '<span class="step-meta">'+esc(s.actor.name)+(s.attempt>1?' · 第 '+s.attempt+' 次':'')+' · '+clock(s.updatedAt)+'</span>'+
-  (s.note?'<span class="step-note">'+esc(s.note)+'</span>':'')+(dependencies?'<span class="deps">'+icon('GitBranch',13)+'依赖 '+esc(dependencies)+'</span>':'')+'</span>'+icon('ChevronRight',15),'','step'+(long?' is-stale':''),s.id,'data-glass-item')
- }).join('')
- return '<section class="sheet chain" data-lens="sheet">'+heading('执行步骤',t.steps.length)+
- (steps?'<div class="steps">'+steps+'</div>':empty('GitGraph','没有分步记录','此任务仅有整体状态。'))+'</section>'
+  (s.note?'<span class="step-note">'+esc(s.note)+'</span>':'')+(dependencies?'<span class="deps">'+icon('GitBranch',13)+'依赖 '+esc(dependencies)+'</span>':'')+'</span>'+icon('ChevronRight',14),'','step'+(long?' is-stale':'')+(s.phase==='accepted'?' is-done':''),s.id,'data-glass-item')
+ }
+ const doneSteps=t.steps.filter(s=>s.phase==='accepted')
+ const activeSteps=t.steps.filter(s=>s.phase!=='accepted')
+ let body=''
+ if(!t.steps.length){
+  body=empty('GitGraph','没有分步记录','此任务仅有整体状态。')
+ }else if(doneSteps.length>=2&&activeSteps.length>0){
+  body='<div class="steps stepper"><details class="steps-done-fold"><summary>'+icon('CircleCheck',14)+'<span>已完成 '+doneSteps.length+' 步</span>'+icon('ChevronDown',14)+'</summary><div class="steps-done-list">'+doneSteps.map(renderStep).join('')+'</div></details>'+activeSteps.map(renderStep).join('')+'</div>'
+ }else{
+  body='<div class="steps stepper">'+t.steps.map(renderStep).join('')+'</div>'
+ }
+ return '<section class="sheet chain" data-lens="sheet">'+heading('执行步骤',t.steps.length)+body+'</section>'
 }
 function resourceRows(t,f=facts(t)){
  if(!t.resources.length)return '<p class="muted inset">暂无资源记录</p>'
@@ -750,13 +814,38 @@ function syncResources(){
  }
 }
 
-function notes(t){
+function deliveryItems(t){
  const f=facts(t),p=t.progress
- const calls=[['产出',p?p.total!==null?numFmt(p.made)+' / '+numFmt(p.total)+' '+esc(p.unit):numFmt(p.made)+' '+esc(p.unit)+' · 总量未知':'无计数'],
- ['保存',f.waitingForProof?'保存数未知':p?.needsSave?'已保存 '+numFmt(p.saved)+' '+esc(p.unit)+(f.needsSave?' · 尚差 '+numFmt(p.made-p.saved)+' '+esc(p.unit):''):'未声明保存要求'],
- ...(t.milestones??[]).map(m=>[m.name,numFmt(m.count)+' / '+numFmt(m.total)+' '+esc(m.unit)]),['独立验收',t.acceptance?'已核验 · '+esc(t.acceptance.by):'尚无独立回执'],
- ['资源回收',t.resources.length?f.outstanding.length?'仍有 '+f.outstanding.length+' 项待确认':t.resources.some(r=>r.mustRelease)?'已确认释放':'无回收要求':'未接入']]
- return '<section class="sheet receipts" data-lens="sheet">'+heading('交付核对')+calls.map(x=>keyValue(...x)).join('')+
+ const out=[]
+ out.push({
+  label:'产出进度',
+  val:p?p.total!==null?numFmt(p.made)+' / '+numFmt(p.total)+' '+esc(p.unit):numFmt(p.made)+' '+esc(p.unit)+' · 总量未知':'无计数',
+  ok:!!p&&p.total!=null&&p.made!=null&&p.made>=p.total
+ })
+ out.push({
+  label:'持久化保存',
+  val:f.waitingForProof?'保存数未知':p?.needsSave?'已保存 '+numFmt(p.saved)+' '+esc(p.unit)+(f.needsSave?' · 尚差 '+numFmt(p.made-p.saved)+' '+esc(p.unit):''):'未声明保存要求',
+  ok:!f.waitingForProof&&(!p?.needsSave||!f.needsSave)
+ })
+ for(const m of (t.milestones??[])){
+  out.push({label:m.name,val:numFmt(m.count)+' / '+numFmt(m.total)+' '+esc(m.unit),ok:m.total>0&&m.count>=m.total})
+ }
+ out.push({label:'独立验收',val:t.acceptance?'已核验 · '+esc(t.acceptance.by):'尚无独立回执',ok:!!t.acceptance})
+ out.push({
+  label:'资源回收',
+  val:t.resources.length?f.outstanding.length?'仍有 '+f.outstanding.length+' 项待确认':t.resources.some(r=>r.mustRelease)?'已确认释放':'无回收要求':'未接入',
+  ok:!f.outstanding.length
+ })
+ return out
+}
+function deliveryRatio(t){
+ const items=deliveryItems(t),ok=items.filter(x=>x.ok).length
+ return ok+'/'+items.length
+}
+function notes(t){
+ const f=facts(t),items=deliveryItems(t),ok=items.filter(x=>x.ok).length
+ const checklist='<ul class="check-list">'+items.map(it=>'<li class="check-item '+(it.ok?'is-ok':'is-pending')+'"><span class="check-box" aria-hidden="true">'+icon(it.ok?'CircleCheck':'CircleDashed',16)+'</span><span class="check-label">'+esc(it.label)+'</span><span class="check-val">'+it.val+'</span></li>').join('')+'</ul>'
+ return '<section class="sheet receipts" data-lens="sheet">'+heading('交付核对',ok+'/'+items.length)+checklist+
  '<div class="receipt-foot '+(f.finished?'ok':'')+'">'+icon(f.finished?'CheckCheck':'CircleDashed',16)+(f.finished?(t.resources.some(r=>r.mustRelease)?'已验收，所需回收已确认':'内容已验收，无已声明的回收要求'):f.unclosed?(t.phase==='accepted'?'已验收，资源待释放':'已取消，资源待确认'):'尚未满足完整交付条件')+'</div></section>'+
  '<section class="sheet proofs" data-lens="sheet">'+heading('证据链',t.evidence.length)+(t.evidence.length?t.evidence.map(e=>'<div class="proof" data-read-key="e:'+esc(e.id)+'" data-glass-item>'+icon('FileCheck2',16)+'<div><strong>'+esc(e.label)+'</strong><p>'+esc(e.detail)+'</p><small>'+esc(sources[e.source])+' · '+when(e.at,true)+'</small></div>'+button('proof','','ScanLine','ib inspect',e.id,'aria-label="核对证据 '+esc(e.label)+'"')+'</div>').join(''):empty('FileClock','暂无可核对证据','未接入不代表任务已失败。'))+'</section>'+resources(t)
 }
@@ -907,47 +996,43 @@ function logPanel(t){
  const incident=!logFacets(f)&&typeof recentIncident==='function'?recentIncident(t):''
  const facetsTxt=typeof facetLabel==='function'?facetLabel():'更多筛选'
  const open=f.q||f.source||f.actor||f.kind||f.step||f.try||f.open||f.panel
+ const quickChips=rows.length>1?'<div class="log-chips" role="group" aria-label="快捷筛选记录">'+
+  [['all','全部',!f.kind&&!f.actor],['problems','异常',f.kind==='problems'],['luo','洛',f.actor==='洛'],['owner','我',f.actor==='我']].map(([k,lbl,on])=>
+   button('logChip',lbl,'','log-chip'+(on?' on':''),k,'aria-pressed="'+on+'"')).join('')+'</div>':''
  const search=rows.length>1||open||state.view==='history'
-  ?'<details class="receipt-tools"'+(open?' open':'')+'><summary>'+icon('ListFilter',16)+'<span>筛选记录</span>'+icon('ChevronDown',14)+'</summary>'+
-  ''+
+  ?'<details class="receipt-tools"'+(open?' open':'')+'><summary>'+icon('ListFilter',15)+'<span>筛选</span>'+icon('ChevronDown',14)+'</summary>'+
  '<div class="log-filters"><label class="inputbox">'+icon('Search',15)+'<input id="logSearch" type="search" maxlength="140" aria-label="搜索当前任务记录" placeholder="搜索记录关键词" value="'+esc(f.q)+'"></label>'+
  pick('logKind','按事件类型筛选',pickKind,f.kind)+button('facets',facetsTxt,'ListFilter','secondary facets','','data-lens="btn" aria-expanded="'+Boolean(f.open)+'" aria-controls="facets"')+'<div id="facets" '+(f.open?'':'hidden')+'>'+pick('logSource','按来源筛选',values('source',sources,'全部来源'),f.source)+pick('logActor','按责任人筛选',values('actor',null,'全部责任人'),f.actor)+pick('logStep','按步骤筛选',[['','全部步骤'],...t.steps.map(s=>[s.id,s.name])],f.step)+
  pick('logTry','按尝试次数筛选',[['','全部尝试'],...[...new Set(rows.map(r=>r.attempt))].map(x=>[String(x),'第 '+x+' 次'])],f.try)+ '</div></div></details>':''
+ const jumpLatest=visible.length>6?button('scrollLatest','跳到最新','RotateCcw','log-jump-latest','','title="回到最新一条记录"'):''
  return '<section class="sheet history" data-lens="sheet">'+
   '<div class="chronicle-heading"><h2>记录</h2><span id="logScope" role="status">'+scopeBadge(visible.length,rows.length)+'</span>'+search+'</div>'+
-  trace+incident+'<div id="eventList">'+logResult(t,visible)+'</div></section>' 
+  quickChips+trace+incident+'<div id="eventList">'+logResult(t,visible)+'</div>'+jumpLatest+'</section>'
 }
 function panelMarkup(t){
- if(state.view==='collab'&&typeof Collab!=='undefined')return Collab.renderPanel(t)
- return state.view==='overview'?summaryView(t):state.view==='history'?logPanel(t):'<div class="evidence-grid">'+notes(t)+'</div>'
+ return state.view==='evidence'?'<div class="evidence-grid">'+notes(t)+'</div>':state.view==='history'?logPanel(t):summaryView(t)
 }
 const viewName=name=>'<span class="long-label">'+name+'</span><span class="short-label" aria-hidden="true">'+name.slice(0,2)+'</span>'
 function bodyMarkup(t){
- const count=logsFor(t).length
- const mCount=typeof Collab!=='undefined'?(Collab.entryCount?.(t)??Collab.messagesFor(t.id).length):0
- const polOn=typeof Collab!=='undefined'&&Collab.policyActive(t)
- return '<nav class="views" data-lens-track aria-label="详情视图">'+[
+ const count=logsFor(t).length,deliv=deliveryRatio(t)
+ return '<div class="view-bar"><nav class="views" data-lens-track aria-label="详情视图">'+[
   ['overview',viewName('进展与记录')+(count?'<small>'+count+'</small>':'')],
-  ['evidence',viewName('交付与资源')],
-  ['collab','协作'+(mCount?'<small>'+mCount+'</small>':'')+(polOn?'<i class="dot-unread" aria-label="已配置核查 · 近期有轮询"></i>':'')]
+  ['evidence',viewName('交付与资源')+'<small>'+deliv+'</small>']
  ].map(([k,n])=>{
-  const on=state.view===k||(k==='overview'&&state.view==='history')
+  const on=state.view===k||(k==='overview'&&state.view!=='evidence')
   return button('view',n,'','view',k,(on?'data-lens="pill" ':'')+'aria-pressed="'+on+'" data-label="'+esc(n)+'"')
- }).join('')+'</nav><div id="viewPanel" class="view-panel">'+panelMarkup(t)+'</div>'
+ }).join('')+'</nav>'+collabEntryMarkup(t,false)+'</div><div id="viewPanel" class="view-panel">'+panelMarkup(t)+'</div>'
 }
-function detail(t,reused=false){
- const nav=$('#body > .views'),panel=$('#viewPanel')
+function detail(t,reused=false,thread=false){
+ const nav=$('#body .views'),panel=$('#viewPanel')
  if(!reused&&nav&&panel){
-  const count=logsFor(t).length
-  const mCount=typeof Collab!=='undefined'?(Collab.entryCount?.(t)??Collab.messagesFor(t.id).length):0
-  const polOn=typeof Collab!=='undefined'&&Collab.policyActive(t)
+  const count=logsFor(t).length,deliv=deliveryRatio(t)
   const labels={
    overview:viewName('进展与记录')+(count?'<small>'+count+'</small>':''),
-   evidence:viewName('交付与资源'),
-   collab:'协作'+(mCount?'<small>'+mCount+'</small>':'')+(polOn?'<i class="dot-unread" aria-label="已配置核查 · 近期有轮询"></i>':'')
+   evidence:viewName('交付与资源')+'<small>'+deliv+'</small>'
   }
   nav.querySelectorAll('.view').forEach(btn=>{
-   const k=btn.dataset.value,on=state.view===k||(k==='overview'&&state.view==='history')
+   const k=btn.dataset.value,on=state.view===k||(k==='overview'&&state.view!=='evidence')
    btn.setAttribute('aria-pressed',String(on))
    if(on)btn.dataset.lens='pill';else btn.removeAttribute('data-lens')
    if(labels[k]&&btn.dataset.label!==labels[k]){
@@ -957,11 +1042,27 @@ function detail(t,reused=false){
     btn.dataset.label=labels[k]
    }
   })
-  panel.innerHTML=panelMarkup(t)
+  const trigger=$('#body .task-collab-trigger')
+  if(trigger){
+   const doc=document.createElement('template');doc.innerHTML=collabEntryMarkup(t,false)
+   const fresh=doc.content.firstElementChild
+   if(fresh){
+    const lens=trigger.querySelector(':scope > canvas[data-glass-skip]')
+    for(const key of trigger.getAttributeNames())if(!fresh.hasAttribute(key)&&!['data-optics','style'].includes(key))trigger.removeAttribute(key)
+    for(const key of fresh.getAttributeNames())trigger.setAttribute(key,fresh.getAttribute(key))
+    trigger.replaceChildren(...fresh.childNodes)
+    if(lens)trigger.prepend(lens)
+   }
+  }
+  if(!thread)panel.innerHTML=panelMarkup(t)
  }else if(!reused){
   $('#body').innerHTML=bodyMarkup(t)
- }else if(state.view==='collab'&&typeof Collab!=='undefined')Collab.resume?.(t)
- if(state.view==='collab'&&typeof Collab!=='undefined')Collab.restoreDraft?.(t)
+ }
+ if(state.collabOpen&&typeof Collab!=='undefined'){
+  if(reused)Collab.resume?.(t)
+  else if(thread&&$('#taskCollab #collabDraft'))Collab.refreshPanel()
+  else Collab.mountHost?.(t)
+ }
  // Painting the ruler reads layout. A swipe keeps the previous optical
  // surfaces intact until the destination is at rest; do this read there.
  if(typeof Deck==='undefined'||!Deck.swiping()){

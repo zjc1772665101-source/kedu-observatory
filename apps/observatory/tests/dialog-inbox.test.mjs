@@ -11,7 +11,7 @@ const item=(body,id='id1')=>({id,body,thread:'luo',attempt:0,createdAt:'2026-12-
 const data=items=>Response.json({thread:'luo',attempt:0,items})
 const ack=body=>Response.json({item:item(body),wake:{status:'disabled'}})
 function fixture(){
- const state={mode:'live',data:{private:true},link:'ok'},requests=[],sessions=[]
+ const state={mode:'live',data:{private:true},link:'ok'},requests=[],sessions=[],timers=[]
  let latest,removed=0
  const popup={open:true,addEventListener:(name,fn)=>latest.events[name]=fn,querySelector:s=>latest.nodes[s]||null}
  function dialog(_,html){
@@ -28,13 +28,13 @@ function fixture(){
    submit:()=>events.submit({preventDefault:noop}),close(){form.isConnected=false;events.close?.()}}
   sessions.push(latest)
  }
- const ctx={TextEncoder,state,popup,dialog,when:v=>v,esc:String,document:{documentElement:{dataset:{luoChat:'on'}}},setTimeout:()=>1,clearTimeout:noop,
+ const ctx={TextEncoder,state,popup,dialog,when:v=>v,esc:String,document:{documentElement:{dataset:{luoChat:'on'}}},setTimeout:(fn,ms)=>timers.push({fn,ms,active:true}),clearTimeout:i=>{if(timers[i-1])timers[i-1].active=false},
   setInterval:()=>1,clearInterval:noop,requestAnimationFrame:cb=>cb(),crypto,AbortSignal,
   resetAll(){removed++;state.data=null;latest.close()},render:noop,
   fetch:(_,o)=>new Promise(resolve=>requests.push({...JSON.parse(o.body),answer:resolve}))}
  const funcs=runInNewContext(code+';({openLuoChat,clear:typeof clearLuoChat==="function"?clearLuoChat:()=>{}})',ctx)
  const open=()=>{funcs.openLuoChat(null);return latest}
- return {state,requests,sessions,open,clear:funcs.clear,removed:()=>removed}
+ return {state,requests,timers,sessions,open,clear:funcs.clear,removed:()=>removed}
 }
 test('全局对话：关掉去看任务后再开，未发草稿仍在；清除身份后绝不恢复',async()=>{
  const f=fixture(),one=f.open(); f.requests[0].answer(data([]));await tick()
@@ -107,4 +107,29 @@ test('全局长稿：阅读中段时关闭，重开保留选区与阅读行',asy
  one.field.scrollTop=376;one.events['field:blur']?.();one.close()
  const two=f.open();f.requests[1].answer(data([]));await tick()
  a.deepEqual([two.field.selectionStart,two.field.selectionEnd,two.field.scrollTop],[180,208,376])
+})
+
+test('首页对话空闲 5 秒也能收到其他设备的新消息、待答 3 秒、断线重试与关闭停查',async()=>{
+ const h=fixture(),w=h.open()
+ h.requests[0].answer(data([]));await tick()
+ const pop=ms=>{const n=h.timers.findIndex(t=>t.active&&t.ms===ms);a.ok(n>=0,'应有 '+ms+'ms 自动刷新');const t=h.timers[n];t.active=false;t.fn()}
+ pop(5000);a.equal(h.requests.length,2)
+ h.requests[1].answer(data([item('另一端消息')]));await tick();a.match(w.list.innerHTML,/另一端消息/)
+ pop(3000);a.equal(h.requests.length,3)
+ h.requests[2].answer(new Response(null,{status:503}));await tick()
+ pop(5000);a.equal(h.requests.length,4);h.requests[3].answer(data([{...item('另一端消息'),luo:'回应'}]));await tick()
+ a.match(w.list.innerHTML,/回应/);w.close();a.equal(h.timers.filter(t=>t.active).length,0)
+})
+
+test('健康的首页自动更新不显示多余刷新按钮，出现错误或用户暂停后保留手动入口',async()=>{
+ const f=fixture(),w=f.open()
+ f.requests[0].answer(data([]));await tick()
+ a.equal(w.refresh.hidden,true)
+ f.timers.at(-1).fn();f.requests[1].answer(new Response(null,{status:503}));await tick()
+ a.equal(w.refresh.hidden,false)
+ w.refresh.onclick();f.requests[2].answer(data([]));await tick()
+ a.equal(w.refresh.hidden,true)
+ w.close();f.state.pause=true
+ const second=f.open();f.requests.at(-1).answer(data([]));await tick()
+ a.equal(second.refresh.hidden,false)
 })

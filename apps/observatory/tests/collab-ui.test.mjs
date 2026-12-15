@@ -44,7 +44,9 @@ test('unknown capability, unavailable, file, terminal and buffered terminal fenc
   if(type==='terminal'){state.mode='live';get.enabled=true;await ui.syncLive();state.data.tasks[0].phase='accepted'}
   if(type==='buffered'){state.data.tasks[0].phase='running';state.pending={tasks:[{id:'a',phase:'cancelled'}]}}
   const html=panel()
-  for(const attr of ['data-action="collabSend"','id="slideCheck"','data-action="policyToggle"','data-action="policyInterval"','data-action="policyStale"','id="policyPrompt"','data-action="policyPingNow"'])assert.ok(isDisabled(html,attr),type+' '+attr)
+  for(const attr of ['data-action="collabSend"','data-action="policyToggle"','data-action="policyInterval"','data-action="policyStale"','id="policyPrompt"','data-action="policyPingNow"'])assert.ok(isDisabled(html,attr),type+' '+attr)
+  assert.doesNotMatch(html,/id="slideCheck"|data-value="read-now"/)
+  assert.equal(await ui.changeDaily('read-now'),false)
   assert.equal(await ui.send('a','核对进展','ask'),false)
   await ui.savePolicy('a',{enabled:true})
   assert.equal(f.request.length,0)
@@ -134,18 +136,18 @@ test('policy text stays local through polls and in-flight saves; no phantom succ
  ctx.write=()=>new Response(null,{status:503});await ui.savePolicy('a',{intervalMin:30})
  assert.match(panel(),/503/);assert.match(panel(),/修改后草稿/);assert.equal(ui.policyFor('a').intervalMin,15)
 })
-test('slider End does not signal success before response or on failure; retry requires new action',async()=>{
- const {ui,listeners,ctx,request}=fixture();await ui.syncLive()
- const classes=new Set(),label={textContent:'',classList:{add:noop,remove:noop}}
- const track={id:'slideCheck',isConnected:true,clientWidth:280,clientHeight:48,dataset:{},getAttribute:()=>null,setAttribute:noop,
-  classList:{contains:k=>classes.has(k),add:k=>classes.add(k),remove:k=>classes.delete(k)},querySelector:s=>s==='.slide-label'?label:null}
- const end=()=>listeners.keydown({target:track,key:'End',preventDefault:noop})
+test('手动核对时只允许一份在途请求，失败无假成功，旧的发问协议仍可原键重试',async()=>{
+ const {ui,ctx,state,get,request,toasts}=fixture()
+ state.data.tasks[0].attempt=1;state.data.stream='counter-feed';state.data.revision=7
+ get.daily={stream:'counter-feed',revision:7,records:[{id:'a',attempt:1,generation:'patrol-v1',via:'patrol',state:'scheduled',checkedAt:null,period:60,edit:1,due:0}]}
+ await ui.syncLive()
  const wait=Promise.withResolvers();ctx.write=()=>wait.promise
- end();end();assert.equal(request.length,1);assert.ok(!classes.has('done'))
- wait.resolve(new Response(null,{status:503}));await new Promise(setImmediate)
- assert.ok(!classes.has('done'));assert.doesNotMatch(label.textContent,/✓|已触发/)
- await ui.syncLive();ctx.write=b=>receipt(b);end();await new Promise(setImmediate)
- assert.ok(classes.has('done'));assert.equal(request[0].clientKey,request[1].clientKey)
+ const a=ui.changeDaily('read-now');assert.equal(await ui.changeDaily('read-now'),false);assert.equal(request.length,1)
+ wait.resolve(new Response(null,{status:503}));assert.equal(await a,false)
+ assert.doesNotMatch(toasts.join(''),/✓|已核对|已触发/)
+ assert.equal(await ui.send('a','独立问询','ping'),false)
+ ctx.write=b=>receipt(b);assert.equal(await ui.send('a','独立问询','ping'),true)
+ assert.equal(request[1].clientKey,request[2].clientKey)
 })
 test('migration gap: an older rule needs explicit rebinding, unbound messages are stored only',async()=>{
  const {ui,get,panel}=fixture()
@@ -202,13 +204,13 @@ test('live clock stays in place when a report arrives during reading',async()=>{
  assert.doesNotMatch(panel(),/后台核查周期/)
 })
 
-test('collab panel places inquiry composer above history & background patrol and allows page scroll chaining',()=>{
+test('协作：核查不再单列，历史在吸底输入上方，保留页面连续滚动',()=>{
  const {panel}=fixture()
  const html=panel()
  const composerAt=html.indexOf('id="collabDraft"')
  const streamAt=html.indexOf('class="msg-stream"')
- const policyAt=html.indexOf('class="sheet policy-sheet"')
- assert.ok(composerAt>0&&streamAt>composerAt&&policyAt>streamAt)
+ const policyAt=html.indexOf('class="policy-sheet"')
+ assert.ok(policyAt>0&&streamAt>policyAt&&composerAt>streamAt)
  const detailsCss=readFileSync('src/details.css','utf8')
  const folioCss=readFileSync('src/folio.css','utf8')
  assert.doesNotMatch(detailsCss,/\.policy-sheet:has\(\[data-native-clock\]:not\(\[hidden\]\)\)\{order:-1\}/)
@@ -238,7 +240,7 @@ test('quick prompt chip sends immediately without overwriting user draft and blo
  assert.equal(isDisabled(panel(),'data-action="collabPrompt"'),false)
 })
 
-test('collab stream shows newest replies directly beneath composer without nested scrollbox, folds older >4 items, and hides healthy inboxReady banner',async()=>{
+test('协作：正文按时间正序，默认只露最新四条，隐藏重复接通提示',async()=>{
  const f=fixture(),{ui,get,panel}=f
  get.inboxReady=true
  get.messages=Array.from({length:6},(_,i)=>({
@@ -249,13 +251,13 @@ test('collab stream shows newest replies directly beneath composer without neste
  const html=panel()
  // Healthy inboxReady banner stays hidden
  assert.match(html,/<div class="collab-banner"[^>]* hidden>/)
- // Newest message appears first, right below composer and above slide-confirm
+ // Retain the complete archive before the recent exchange and composer.
  const composerAt=html.indexOf('id="collabDraft"')
  const newestAt=html.indexOf('第6条消息')
  const oldestAt=html.indexOf('第1条消息')
- const slideAt=html.indexOf('id="slideCheck"')
+ assert.doesNotMatch(html,/id="slideCheck"|右滑提交状态核查/)
  const olderFoldAt=html.indexOf('class="msg-older"')
- assert.ok(composerAt>0&&newestAt>composerAt&&olderFoldAt>newestAt&&oldestAt>olderFoldAt&&slideAt>oldestAt)
+ assert.ok(olderFoldAt>0&&oldestAt>olderFoldAt&&newestAt>oldestAt&&composerAt>newestAt)
  // Older items (>4) are folded by default inside <details class="msg-older">
  assert.match(html,/<details class="msg-older"><summary>查看更早 2 条记录<\/summary>/)
  // No nested scrollbox on .msg-stream
@@ -307,4 +309,37 @@ test('when luoChat is on, task collab ask & quick-prompt send via /api/v1/luo-ch
  assert.match(html,/洛回复/)
  assert.match(html,/子代理原话 · 洛转发/)
  assert.match(html,/发送原话|保存备忘/)
+})
+
+test('日常核对只点一次，不再要求右滑，也不发送追问或显示一键发送',async()=>{
+ const {ctx,request,ui,state,get,panel,toasts}=fixture()
+ state.data.tasks[0].attempt=1;state.data.stream='counter-feed';state.data.revision=7
+ get.daily={stream:'counter-feed',revision:7,records:[{id:'a',attempt:1,generation:'patrol-v1',via:'patrol',state:'scheduled',checkedAt:null,period:60,edit:1,due:0}]}
+ await ui.syncLive()
+ const h=panel()
+ assert.doesNotMatch(h,/右滑|一键发送|class="slide-track"/)
+ assert.match(h,/上次检查.*?立即核对本站记录/)
+ ctx.write=async args=>json({id:'a',attempt:1,revision:7,source:'saved_record',checkedAt:Math.floor(Date.now()/1000),phase:'running'})
+ assert.equal(await ui.changeDaily('read-now'),true)
+ assert.deepEqual(request,[{generation:'patrol-v1',intent:'read-now',id:'a',attempt:1}])
+ assert.match(toasts.join(''),/已核对/)
+})
+test('防误触滑条只用于已明确展开的撤权二次确认，保留键盘和减动效替代',async()=>{
+ const {ctx,request,ui,state,get,panel,listeners}=fixture()
+ state.data.tasks[0].attempt=1;state.data.stream='counter-feed';state.data.revision=7
+ get.daily={stream:'counter-feed',revision:7,records:[{id:'a',attempt:1,generation:'role-v1',via:'native',state:'scheduled',checkedAt:null,period:60,edit:1,due:0,expiry:Date.now()/1000+300,endRole:{seen:1,point:'b'.repeat(64)}}]}
+ await ui.syncLive()
+ assert.doesNotMatch(panel(),/右滑撤销/)
+ await ui.changeDaily('cut-ask');assert.match(panel(),/确认撤销/)
+ ctx.Glass.reduced=()=>false;assert.match(panel(),/右滑撤销/)
+ const track={id:'cutSlide',isConnected:true,clientWidth:194,clientHeight:48,dataset:{},getAttribute:()=>null,setAttribute:noop}
+ const event=(x,y,id=1)=>({target:{closest:()=>track},button:0,clientX:x,clientY:y,pointerId:id})
+ const drag=(x,y,name='pointerup')=>{listeners.pointerdown(event(30,20));listeners[name](event(30+x,20+y))}
+ drag(0,0);drag(20,3);drag(75,119);drag(120,0,'pointercancel')
+ assert.equal(request.length,0)
+ listeners.pointerdown(event(30,20));listeners.pointerup(event(150,20,2));assert.equal(request.length,0)
+ listeners.pointerup(event(102,24));await new Promise(setImmediate)
+ assert.equal(request.length,1);assert.equal(request[0].intent,'end-role')
+ listeners.keydown({target:track,key:'End',preventDefault:noop})
+ assert.equal(request.length,1)
 })

@@ -141,34 +141,85 @@ function mapEvent(id){
  showTicket(id)
  lastFocus=$('#eventPeek')||$('.view[aria-pressed=true]');originAction='traceOpen'
 }
-let dragSlip=null
+let dragSlip=null,drawerSettle=null,ignoreDrawerClick=false
 function clearSlip(animate=false){
+ if(drawerSettle){const old=drawerSettle;drawerSettle=null;old.cancel()}
  if(!dragSlip)return
- const {id,dist,axis,sign}=dragSlip
+ const {id,dist,axis,sign,drawer}=dragSlip
  dragSlip=null
  try{if(popup.hasPointerCapture(id))popup.releasePointerCapture(id)}catch{}
+ if(drawer){
+  popup.style.removeProperty('translate')
+  if(animate&&dist>1)drawerSettle=Motion.animate(popup,[{translate:-dist+'px'},{translate:'0px'}],175)
+  return
+ }
  popup.style.removeProperty('transform')
  if(animate&&dist>1)Motion.animate(popup,[{transform:'translate'+axis+'('+(dist*sign)+'px)'},{transform:'translate'+axis+'(0)'}],235)
 }
+// A tap still belongs to the task row. Don't capture before a directional
+// decision: both the long queue and the short-screen sheet scroll vertically.
 popup.addEventListener('pointerdown',e=>{
- if(e.button!==0||e.isPrimary===false||!e.target.closest('.dialog-head')||e.target.closest('button,a,input,select'))return
- if(!popup.matches('.slip,.drawer'))return
- const axis=popup.matches('.drawer')||innerWidth>520?'X':'Y'
- clearSlip();dragSlip={axis,sign:popup.matches('.drawer')?-1:1,id:e.pointerId,c:axis==='Y'?e.clientY:e.clientX,dist:0}
+ if(dragSlip?.drawer&&dragSlip.id!==e.pointerId){ignoreDrawerClick=true;clearSlip(true);return}
+ ignoreDrawerClick=false
+ if(e.button!==0||e.isPrimary===false||!popup.matches('.slip,.drawer'))return
+ if(popup.matches('.drawer')){
+  if(!popup.open||e.target===popup||e.target.closest('input,select,textarea,a,[contenteditable],.inputbox,[data-lens-track],button:not(.task-card)'))return
+  clearSlip()
+  dragSlip={drawer:true,id:e.pointerId,x:e.clientX,y:e.clientY,time:e.timeStamp,width:popup.clientWidth,dist:0}
+  return
+ }
+ if(!e.target.closest('.dialog-head')||e.target.closest('button,a,input,select'))return
+ const axis=innerWidth>520?'X':'Y'
+ clearSlip();dragSlip={axis,sign:1,id:e.pointerId,c:axis==='Y'?e.clientY:e.clientX,dist:0}
  try{popup.setPointerCapture(e.pointerId)}catch{}
 })
+function followDrawer(e,d){
+ const x=d.x-e.clientX,y=Math.abs(e.clientY-d.y)
+ if(!d.locked){
+  if(Math.max(Math.abs(x),y)<9)return
+  ignoreDrawerClick=true
+  if(x<y*1.22||x<=0){clearSlip();return}
+  d.locked=true
+  // Wait for the lock to avoid stealing an ordinary tap or focusing a
+  // different row when the finger finishes over its neighbour.
+  if(e.type==='pointermove')try{popup.setPointerCapture(d.id)}catch{}
+ }
+ d.dist=Math.min(d.width,Math.max(0,x))
+ if(!Glass.reduced())popup.style.translate=-d.dist+'px'
+}
 popup.addEventListener('pointermove',e=>{
  if(e.pointerId!==dragSlip?.id)return
- const d=dragSlip,k=(d.axis==='Y'?e.clientY:e.clientX)-d.c
+ const d=dragSlip
+ if(d.drawer){followDrawer(e,d);return}
+ const k=(d.axis==='Y'?e.clientY:e.clientX)-d.c
  d.dist=Math.max(0,k*d.sign)
  if(!Glass.reduced())popup.style.transform='translate'+d.axis+'('+(d.sign*Math.min(d.dist,160))+'px)'
 })
 for(const kind of ['pointercancel','lostpointercapture','pointerup'])popup.addEventListener(kind,e=>{
- if(e.pointerId!==dragSlip?.id)return
- const commit=kind==='pointerup'&&dragSlip.dist>=72
+ if(e.pointerId!==dragSlip?.id||kind==='lostpointercapture'&&e.target!==popup)return
+ const d=dragSlip
+ if(d.drawer){
+  if(kind==='pointerup')followDrawer(e,d)
+  if(!dragSlip)return
+  const flick=d.dist>=30&&d.dist>=.42*Math.max(1,e.timeStamp-d.time)
+  const close=kind==='pointerup'&&d.locked&&(flick||d.dist>=Math.min(74,Math.max(44,d.width*.18)))
+  clearSlip(!close)
+  if(!close)return
+  const exit=Motion.animate(popup,[{translate:-d.dist+'px'},{translate:-d.width+'px'}],165,{fill:'forwards',easing:'cubic-bezier(.25,.7,.3,1)'})
+  if(!exit){dismiss();return}
+  drawerSettle=exit
+  const done=()=>{if(drawerSettle===exit&&popup.open&&state.modal==='drawer')dismiss()}
+  exit.finished.then(done,done)
+  return
+ }
+ const commit=kind==='pointerup'&&d.dist>=72
  clearSlip(!commit)
  if(commit)dismiss()
 })
+popup.addEventListener('click',e=>{
+ if(!ignoreDrawerClick||!e.detail||!popup.matches('.drawer'))return
+ e.preventDefault();e.stopImmediatePropagation()
+},true)
 $('#popup').addEventListener('pointerdown',e=>{
  if(e.target.id==='sweepTime'){
   const r=e.target.getBoundingClientRect()

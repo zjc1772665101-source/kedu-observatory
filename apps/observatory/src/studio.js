@@ -16,7 +16,10 @@ const Studio=(()=>{
    })
   }
   if(currentPane==='tone')draw('[data-theme-proof]','themeProof','fixed',Ambient.paintThemeProof)
-  if(currentPane==='wall')paintBackdrop()
+  if(currentPane==='wall'){
+   paintBackdrop()
+   if(Ambient.paintArtProof)draw('[data-art-wall-proof]','artWallProof',Ambient.DARK_THEMES.includes(state.theme)?'dark':'light',Ambient.paintArtProof)
+  }
   if(currentPane!=='ink')return
   if(drawer.querySelector('[data-st-drop="subject"]')?.open)paintStudies()
   if(drawer.querySelector('[data-st-drop="style"]')?.open)draw('[data-art-proof]','artProof',state.theme,Ambient.paintProof)
@@ -138,12 +141,15 @@ const Studio=(()=>{
   }).join('')+'</div>'
  }
  function toneMarkup(c){
-  const swatches=Ambient.THEMES.map(([key,name])=>{
+  const card=([key,name])=>{
    const sample='<canvas data-theme-proof="'+key+'" width="296" height="130" aria-hidden="true"></canvas>'
    return button('studioTheme',specimen(sample,name),'','st-art st-tone',key,
     'data-lens="tile" aria-pressed="'+(state.theme===key)+'"')
-  })
-  return '<div class="st-art-grid" role="group" aria-label="光境色系">'+swatches.join('')+'</div>'+
+  }
+  const day=Ambient.THEMES.filter(([k])=>!Ambient.DARK_THEMES.includes(k))
+  const night=Ambient.THEMES.filter(([k])=>Ambient.DARK_THEMES.includes(k))
+  return '<div class="st-group-title">浅色光境</div><div class="st-art-grid" role="group" aria-label="浅色光境">'+day.map(card).join('')+'</div>'+
+   '<div class="st-group-title">深色光境</div><div class="st-art-grid" role="group" aria-label="深色光境">'+night.map(card).join('')+'</div>'+
    '<button type="button" class="st-starlight" data-starlight '+(state.theme==='starry'&&c.bgMode!=='mineral'?'':'hidden')+'>显示星空，保留壁纸</button>'
  }
  function studyMarkup(c){
@@ -246,6 +252,8 @@ const Studio=(()=>{
    '<p class="st-physics-note" id="stStarPhysics" '+(c.glassPhysics==='starry'?'':'hidden')+'>轻按试片，看银光与星点。</p></section>'
 
   const bgPanel='<section class="st-sec"><h3 class="sr">壁纸</h3>'+
+   '<div class="st-switch-row"><span>自定义壁纸</span>'+
+    button('studioWallToggle','<span class="switch-bead" aria-hidden="true"></span>','','motion-toggle glass-sw','','data-glass-switch role="switch" aria-checked="'+(c.bgMode!=='mineral')+'" aria-label="开启或关闭自定义壁纸"')+'</div>'+
    segMarkup('studioBgMode',bgModes,c.bgMode,'背景模式')+
    '<div class="st-bg-pane" data-bg-pane="mineral" '+(c.bgMode==='mineral'?'':'hidden')+'>'+
     '<canvas class="st-backdrop" width="672" height="280" aria-hidden="true"></canvas>'+
@@ -254,17 +262,28 @@ const Studio=(()=>{
    '<div class="st-bg-pane" data-bg-pane="solid" '+(c.bgMode==='solid'?'':'hidden')+'>'+
     '<div class="st-solid-row"><label class="st-color-pick"><span>自选颜色</span><input id="stSolidColor" type="color" value="'+esc(c.bgSolid)+'" aria-label="自定义背景颜色"></label>'+
     '<input id="stSolidHex" type="text" class="st-hex-input" maxlength="7" spellcheck="false" value="'+esc(c.bgSolid)+'" aria-label="背景十六进制色值" aria-describedby="stSolidError"></div><p id="stSolidError" role="status" hidden>请填写 6 位色值，如 #DAC796</p>'+
-    '<div class="st-swatches">'+Ambient.SOLID_SWATCHES.map(([hex,name])=>button('studioSolidSwatch','<i style="background:'+esc(hex)+'"></i><span>'+esc(name)+'</span>','','st-swatch',hex,'aria-pressed="'+(c.bgSolid.toLowerCase()===hex.toLowerCase())+'" title="'+esc(name+' '+hex)+'"')).join('')+'</div>'+
+    '<div class="st-swatches st-swatches-grid">'+Ambient.SOLID_SWATCHES.map(([hex,name])=>{
+     const isDark=Ambient.hexLuma(hex)<.42
+     return button('studioSolidSwatch','<span class="sw-name">'+esc(name)+'</span>','','st-swatch-card'+(isDark?' is-dark':' is-light'),hex,'style="background:'+esc(hex)+'" aria-pressed="'+(c.bgSolid.toLowerCase()===hex.toLowerCase())+'" title="'+esc(name+' '+hex)+'"')
+    }).join('')+'</div>'+
     '<div class="st-switch-row"><span>叠加微光</span>'+
      button('studioSolidGlow','<span class="switch-bead" aria-hidden="true"></span>','','motion-toggle glass-sw','','data-glass-switch role="switch" aria-checked="'+c.bgSolidGlow+'" aria-label="纯色背景叠加柔和微光"')+'</div>'+
    '</div>'+
    '<div class="st-bg-pane" data-bg-pane="art" '+(c.bgMode==='art'?'':'hidden')+'>'+
-    '<div class="st-grid-2">'+Ambient.ART_PRESETS.map(([k,n])=>button('studioBgPreset',n,'','st-chip art-'+k,k,'data-lens="tile" aria-pressed="'+(c.bgPreset===k)+'"')).join('')+'</div>'+
+    '<div class="st-art-grid st-wall-gallery">'+Ambient.ART_PRESETS.map(([k,n])=>button('studioBgPreset',specimen('<canvas data-art-wall-proof="'+esc(k)+'" width="280" height="160" aria-hidden="true"></canvas>',n),'','st-art st-wall-card',k,'data-lens="tile" aria-pressed="'+(c.bgMode==='art'&&c.bgPreset===k)+'" title="点击应用，再次点击可关闭"')).join('')+'</div>'+
+    '<div class="st-switch-row" id="stPixelMotionRow" '+(c.bgPreset==='pixel_cosmos'?'':'hidden')+'><span>星宇动效</span>'+
+     button('studioBgMotion','<span class="switch-bead" aria-hidden="true"></span>','','motion-toggle glass-sw','','data-glass-switch role="switch" aria-checked="'+c.bgMotion+'" aria-label="开启或关闭像素星宇动画"')+'</div>'+
    '</div>'+
    '<div class="st-bg-pane" data-bg-pane="gradient" '+(c.bgMode==='gradient'?'':'hidden')+'>'+
-    '<div class="st-colors"><label class="st-color-pick"><span>起色</span><input id="stColorA" type="color" value="'+esc(c.bgColorA)+'" aria-label="渐变起色"></label>'+
+    '<div class="st-colors st-grad-bar"><label class="st-color-pick"><span>起色</span><input id="stColorA" type="color" value="'+esc(c.bgColorA)+'" aria-label="渐变起色"></label>'+
+    button('studioGradSwap','','Repeat2','st-grad-swap','','title="互换起止色" aria-label="互换起止色"')+
     '<label class="st-color-pick"><span>止色</span><input id="stColorB" type="color" value="'+esc(c.bgColorB)+'" aria-label="渐变止色"></label></div>'+
-    '<div class="st-grid-2">'+Ambient.GRADIENT_PRESETS.map(([a,b,ang,name],idx)=>button('studioGradPreset','<i class="grad-dot" style="background:linear-gradient('+ang+'deg,'+a+','+b+')"></i>'+esc(name),'','st-chip',String(idx),'data-lens="tile"')).join('')+'</div>'+
+    '<div class="st-grid-2 st-grad-gallery">'+Ambient.GRADIENT_PRESETS.map(([a,b,ang,name],idx)=>{
+     const isDark=(Ambient.hexLuma(a)+Ambient.hexLuma(b))*.5<.42
+     const on=c.bgColorA.toLowerCase()===a.toLowerCase()&&c.bgColorB.toLowerCase()===b.toLowerCase()
+     return button('studioGradPreset','<span class="grad-title">'+esc(name)+'</span>','','st-grad-card'+(isDark?' is-dark':' is-light'),String(idx),'style="background:linear-gradient('+ang+'deg,'+a+','+b+')" aria-pressed="'+on+'"')
+    }).join('')+'</div>'+
+    '<div class="st-angle-quick" role="group" aria-label="快捷方向">'+[[135,'↘ 135°'],[90,'→ 90°'],[180,'↓ 180°'],[45,'↗ 45°']].map(([deg,lbl])=>button('studioGradAngle',lbl,'','st-angle-btn',String(deg),'aria-pressed="'+(Math.round(c.bgAngle)===deg)+'"')).join('')+'</div>'+
     rangeRow('stBgAngle','渐变角度',0,360,2,c.bgAngle,v=>Math.round(v)+'°')+
    '</div>'+
    '<div class="st-bg-pane" data-bg-pane="image" '+(c.bgMode==='image'?'':'hidden')+'>'+
@@ -391,11 +410,21 @@ const Studio=(()=>{
    if(b&&b.getAttribute('aria-checked')!==String(v))b.setAttribute('aria-checked',String(v))
   }
   pick('Theme',state.theme);pick('Clarity',c.glassClarity,true);pick('Physics',c.glassPhysics,true)
-  pick('BgMode',c.bgMode,true);pick('BgPreset',c.bgPreset);pick('BgFit',c.bgFit,true)
+  pick('BgMode',c.bgMode,true);pick('BgPreset',c.bgMode==='art'?c.bgPreset:'');pick('BgFit',c.bgFit,true)
   pick('Style',c.style);pick('Subject',c.subject);pick('Density',c.density,true);pick('Speed',c.speed,true)
-  toggle('AsciiToggle',c.asciiEnabled);toggle('ReactiveToggle',c.reactive);toggle('SolidGlow',c.bgSolidGlow)
+  toggle('AsciiToggle',c.asciiEnabled);toggle('ReactiveToggle',c.reactive);toggle('SolidGlow',c.bgSolidGlow);toggle('WallToggle',c.bgMode!=='mineral');toggle('BgMotion',c.bgMotion)
+  const pmRow=$('#stPixelMotionRow');if(pmRow)pmRow.hidden=c.bgPreset!=='pixel_cosmos'
   drawer.querySelectorAll('[data-action=studioSolidSwatch]').forEach(b=>{
    const on=String(b.dataset.value.toLowerCase()===c.bgSolid.toLowerCase())
+   if(b.getAttribute('aria-pressed')!==on)b.setAttribute('aria-pressed',on)
+  })
+  drawer.querySelectorAll('[data-action=studioGradPreset]').forEach(b=>{
+   const p=Ambient.GRADIENT_PRESETS[Number(b.dataset.value)]
+   const on=String(!!p&&c.bgColorA.toLowerCase()===p[0].toLowerCase()&&c.bgColorB.toLowerCase()===p[1].toLowerCase())
+   if(b.getAttribute('aria-pressed')!==on)b.setAttribute('aria-pressed',on)
+  })
+  drawer.querySelectorAll('[data-action=studioGradAngle]').forEach(b=>{
+   const on=String(Math.round(c.bgAngle)===Number(b.dataset.value))
    if(b.getAttribute('aria-pressed')!==on)b.setAttribute('aria-pressed',on)
   })
   const sc=$('#stSolidColor'),sh=$('#stSolidHex');if(sc&&sc.value.toLowerCase()!==c.bgSolid.toLowerCase())sc.value=c.bgSolid;if(sh&&document.activeElement!==sh)sh.value=c.bgSolid
@@ -512,7 +541,8 @@ const Studio=(()=>{
   else if(id==='stSolidColor'){
    const hex=v.toLowerCase();const sh=$('#stSolidHex');if(sh)sh.value=hex
    const darkWant=Ambient.hexLuma(hex)<.42
-   if(darkWant&&!Ambient.DARK_THEMES.includes(state.theme))theme('night');else if(!darkWant&&Ambient.DARK_THEMES.includes(state.theme))theme('paper')
+   if(darkWant&&!Ambient.DARK_THEMES.includes(state.theme))theme(typeof preferredDarkTheme==='function'?preferredDarkTheme():'starry')
+   else if(!darkWant&&Ambient.DARK_THEMES.includes(state.theme))theme(typeof preferredLightTheme==='function'?preferredLightTheme():'paper')
    Ambient.setConfig({bgMode:'solid',bgSolid:hex});syncLiveReadout()
   }
   else if(id==='stSolidHex'){
@@ -523,12 +553,18 @@ const Studio=(()=>{
    e.target.setAttribute('aria-invalid',String(!valid))
    if(valid){
     const darkWant=Ambient.hexLuma(raw)<.42
-    if(darkWant&&!Ambient.DARK_THEMES.includes(state.theme))theme('night');else if(!darkWant&&Ambient.DARK_THEMES.includes(state.theme))theme('paper')
+    if(darkWant&&!Ambient.DARK_THEMES.includes(state.theme))theme(typeof preferredDarkTheme==='function'?preferredDarkTheme():'starry')
+    else if(!darkWant&&Ambient.DARK_THEMES.includes(state.theme))theme(typeof preferredLightTheme==='function'?preferredLightTheme():'paper')
     Ambient.setConfig({bgMode:'solid',bgSolid:raw.toLowerCase()});syncLiveReadout()
    }
   }
-  else if(id==='stColorA'){Ambient.setConfig({bgMode:'gradient',bgColorA:v})}
-  else if(id==='stColorB'){Ambient.setConfig({bgMode:'gradient',bgColorB:v})}
+  else if(id==='stColorA'||id==='stColorB'){
+   const cur=Ambient.getConfig(),a=id==='stColorA'?v:cur.bgColorA,b=id==='stColorB'?v:cur.bgColorB
+   const darkWant=(Ambient.hexLuma(a)+Ambient.hexLuma(b))*.5<.42
+   if(darkWant&&!Ambient.DARK_THEMES.includes(state.theme))theme(typeof preferredDarkTheme==='function'?preferredDarkTheme():'starry')
+   else if(!darkWant&&Ambient.DARK_THEMES.includes(state.theme))theme(typeof preferredLightTheme==='function'?preferredLightTheme():'paper')
+   Ambient.setConfig({bgMode:'gradient',bgColorA:a,bgColorB:b});syncLiveReadout()
+  }
  })
  document.addEventListener('change',e=>{
   if(openState&&(e.target.type==='range'||e.target.type==='color'))Glass.settleTune?.()
